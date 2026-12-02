@@ -120,9 +120,9 @@ Point any MCP-capable agent at the published package. No clone and no virtualenv
 }
 ```
 
-`[git-ingestion]` is not decorative. A bare `uvx temporal-reasoning` resolves none of the tree-sitter packages, and code-structure extraction then silently does nothing (issue #93).
+Include `[git-ingestion]` to install Tree-sitter. Without it, Git ingestion skips code-structure extraction (issue #93).
 
-What this tier leaves out: no skill file, so the agent gets each tool's own description — one example query apiece — rather than `SKILL.md`'s full syntax, entity-type model, and write policy; no hooks, so nothing is remembered unless the agent explicitly calls a tool; and no `MINIGRAF_GRAPH_PATH`, so the graph lands at `memory.graph` in whatever directory the server happened to start in.
+Without `MINIGRAF_GRAPH_PATH`, the server opens `memory.graph` in its working directory. This setup does not install hooks or `SKILL.md`. The agent sees the tool descriptions and examples, but not the skill's syntax, entity types, or write policy. To save facts, the agent must call the tools.
 
 ### Full install
 
@@ -134,11 +134,11 @@ cd /your/project
 python /path/to/temporal_reasoning/install.py --harness claude-code
 ```
 
-Run `install.py` from your project root. It creates a virtualenv, installs dependencies, syncs the skill into `.claude/skills/temporal-reasoning` (Claude Code's project-local skill scope), and — for `--harness claude-code` — writes `.mcp.json` and `.claude/settings*.json` into your project directory. That's it.
+Run `install.py` from your project root. The installer creates a virtual environment and installs dependencies. For Claude Code, it copies the skill to `.claude/skills/temporal-reasoning` and updates the project's `.mcp.json` and `.claude/settings*.json`.
 
 **Optional — LLM extraction strategy:** `install.py` defaults to heuristic (regex) extraction, which requires no API key. To use LLM-based extraction, set `MINIGRAF_EXTRACTION_STRATEGY=llm` and `ANTHROPIC_API_KEY=<your key>` in `.claude/settings.local.json` after running the script.
 
-**Upgrading from the MCP-only tier:** clone the repo and run `install.py` on top — it rewrites the `temporal-reasoning` block in `.mcp.json` with the same `uvx` command plus explicit `MINIGRAF_GRAPH_PATH` and `MINIGRAF_INDEX_PATH`, and leaves any other MCP server in the file alone. Those paths point at `<your project>/memory.graph`, so if you were already starting the server from your project root it is the same file you were writing to; if you were not, move the old `memory.graph` there first or the existing memory is orphaned.
+**Upgrading from the MCP-only setup in Claude Code:** clone the repository and run `install.py` from the project root. It keeps the `uvx` command, adds absolute graph and index paths to the `temporal-reasoning` entry in `.mcp.json`, and leaves other servers alone. The graph path is `<your project>/memory.graph` and the index is `memory.graph.fts.sqlite3` beside it. If the server used the default graph path from the project root, it will open the same graph. Otherwise, stop the server, move your existing graph to the new location, and restart.
 
 ### OpenCode
 
@@ -146,7 +146,7 @@ Run `install.py` from your project root. It creates a virtualenv, installs depen
 python /path/to/temporal_reasoning/install.py --harness opencode
 ```
 
-This syncs the skill into `.opencode/skills/temporal-reasoning`. OpenCode's MCP + hook wiring is manual — merge `hooks/opencode.json` into your OpenCode config (see the file for details; auto-memory hooks don't fire in OpenCode, so the agent calls `memory_prepare_turn`/`memory_finalize_turn` explicitly per `SKILL.md`).
+The installer copies the skill to `.opencode/skills/temporal-reasoning`. Set up the MCP server manually by merging the configuration in `hooks/opencode.json` and filling in the paths. OpenCode does not run the automatic memory hooks; call `memory_prepare_turn` and `memory_finalize_turn` as described in `SKILL.md`.
 
 ### Codex CLI
 
@@ -158,8 +158,7 @@ This syncs the skill into `.agents/skills/temporal-reasoning` — Codex CLI's do
 
 ## Quick Start
 
-Everything goes through the MCP tools — there is no Python wrapper module to
-import. The agent calls these; you can also drive them from any MCP client.
+From an MCP client, call the tools below. For direct Python access to the graph, see the separate `MiniGrafDb` example.
 
 ```
 # Store a decision
