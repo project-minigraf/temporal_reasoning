@@ -1,12 +1,10 @@
 # Temporal Reasoning
 
-**Perfect memory. Exact reasoning. Complete history.**
+Temporal Reasoning is a graph memory store for coding agents. Use Datalog to query earlier states, follow dependencies, and connect changes in code structure to recorded decisions.
 
-Temporal Reasoning gives AI coding agents bi-temporal graph memory: query any past state, traverse live dependency graphs, and correlate architectural decisions with structural change — all with deterministic Datalog, no fuzzy retrieval.
+## Example queries
 
-## Questions Only Temporal Reasoning Can Answer
-
-These queries are impossible with git log, vector search, or key-value memory:
+These examples use dependencies and recorded decisions in the same graph:
 
 ```datalog
 ; What did the dependency graph look like before the auth refactor?
@@ -27,11 +25,11 @@ These queries are impossible with git log, vector search, or key-value memory:
         [?module :description ?desc]]
 ```
 
-This is the only tool where both the decision and the structural change live as datoms in the same graph and can be joined in a single query. See [Phase 5](ROADMAP.md) for code structure evolution from git history.
+Decisions and changes to code structure are stored in the same graph, so one query can join them. See [Phase 5](ROADMAP.md) for code structure evolution from git history.
 
 ## Why Temporal Reasoning?
 
-Most memory tools for agents are key-value stores or vector databases. They answer "what do you know now?" Temporal Reasoning answers a harder question: **"what did you know then, and what changed?"**
+Use transaction-time queries to see what the graph contained at an earlier point and how it changed.
 
 **Time travel.** Every write is stamped with a transaction number. You can query the graph as it existed at any past transaction:
 
@@ -55,13 +53,13 @@ minigraf_query(datalog='[:find ?d :where [:decision/db :description ?d]]')
 # → "CockroachDB"
 ```
 
-**Retraction with preserved history.** Changing your mind doesn't erase the record. Retracted facts stay in the bi-temporal log and remain queryable at their original transaction time. This means the agent can always reconstruct *why* a decision changed, not just *what* the current state is.
+**Retraction with preserved history.** Retracting a fact keeps it available in queries about earlier transactions. If you recorded a reason for the change, you can query that too.
 
-**Exact Datalog queries, not fuzzy search.** Results are deterministic and reproducible — no embedding model, no similarity threshold, no hallucinated retrievals. A query either matches or it doesn't.
+**Exact Datalog queries, not fuzzy search.** Datalog returns facts that satisfy the query. It does not rank them by embedding similarity.
 
-**Graph traversal.** Entities are first-class nodes — not isolated key-value blobs. Store service-calls-service as a real graph edge (`:calls :dependency/auth-service`) and traverse it with Datalog joins. Fixed-depth transitive queries (2-hop, 3-hop) are expressed as multi-hop joins. Rules unify multiple edge types under a single named relation.
+**Graph traversal.** Store a call between services as a `:calls` edge, such as `:calls :dependency/auth-service`, and follow it with Datalog joins. Fixed-depth transitive queries (2-hop, 3-hop) are expressed as multi-hop joins. Rules unify multiple edge types under a single named relation.
 
-**Local and offline.** An embedded engine and a file on disk. No API key, no network dependency, no cloud service to go down.
+**Local and offline.** The default configuration runs locally and stores the graph in a file. Optional LLM extraction uses Anthropic’s API and requires a network connection and API key.
 
 ## Architecture
 
