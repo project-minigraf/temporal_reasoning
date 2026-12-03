@@ -501,9 +501,9 @@ class TestRunIngestionBenchmark:
     async def test_a_clean_run_diverges_from_its_fact_index_by_exactly_zero(
         self, git_repo, tmp_path
     ):
-        """#302. The gate has no tolerance, so this is the load-bearing claim:
-        a real ingestion, through the real harness, must produce a graph and
-        an index that agree fact for fact. Anything above zero here would be
+        """#302. The gate accepts no mismatches. A real ingestion through the
+        real harness must produce a graph and an index that agree fact for
+        fact. Anything above zero here would be
         permanent false red on the nightly, not a caught corruption.
 
         `graph_facts > 0` is not decoration -- an audit of an empty graph

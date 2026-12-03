@@ -116,8 +116,8 @@ class TestNormalizationsAreLoadBearing:
         )["results"]
         # The precondition: minigraf hands back a typed value while the index
         # stored the datalog text '1'. If this ever becomes a str, the str()
-        # in _graph_facts stops being load-bearing and this test stops
-        # testing anything.
+        # in _graph_facts is no longer necessary, so this test would not
+        # catch its removal.
         assert rows and isinstance(rows[0][0], int), rows
 
         result = audit_graph_against_index(str(index_path))
