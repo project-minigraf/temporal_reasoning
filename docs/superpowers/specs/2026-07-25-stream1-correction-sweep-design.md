@@ -379,8 +379,8 @@ whichever branch's `else` is the safe one, below.
 
 Each candidate ident then falls into one of three cases. Every write below
 uses `C`'s own `commit_ts_iso` (the same timestamp 2b itself used when it
-first wrote at `C`) — this equality is load-bearing, not incidental: it is
-what makes any write this sweep re-issues at a position 2b already touched
+first wrote at `C`). Using that same timestamp makes any write this sweep
+re-issues at a position 2b already touched
 land as an idempotent no-op under minigraf's real write semantics (an
 identical `(entity, attribute, value, valid_from)` tuple is a no-op; only a
 *differing* `valid_from` produces a second live datom) rather than a

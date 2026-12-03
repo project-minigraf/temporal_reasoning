@@ -173,7 +173,7 @@ part of the recurring benchmark run (with the read-only caveat above). `probe_de
 
 ### Why two processes, not one function
 
-The probe being a separate process is load-bearing. It opens the persisted
+Run the probe in a separate process so it opens the persisted
 graph with no other handle live anywhere in the process. Querying in-process
 while the benchmark's own handle lifecycle unwinds is the exact hazard class
 that produced #251/#253, and #256 exists to confirm that bug is gone — its

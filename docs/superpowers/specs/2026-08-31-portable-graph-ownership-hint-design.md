@@ -131,7 +131,7 @@ race*, and that is exactly what the narrowed hint covers.
 
 ## Code that is deleted
 
-All of it is sidecar-era. None of it is load-bearing on either version — see
+All of it dates to the lock-sidecar implementation. Neither version needs it; see
 "Landing" below for the measurement that establishes that for `_clear_stale_lock`.
 
 | symbol | site | disposition |
@@ -184,7 +184,7 @@ process is using this database, delete the lock file manually."* Measured
 1.2.3 leaves the file behind but checks the recorded PID's liveness on the next
 open and proceeds anyway. Our `_clear_stale_lock` only ever deletes when that
 same PID is dead, so it is doing work minigraf already does. It is redundant on
-**both** versions, not load-bearing on either.
+**both** versions.
 
 So this lands as **one change**, behind the existing pin, correct under both
 versions: the hint does not depend on minigraf's locking at all, and the

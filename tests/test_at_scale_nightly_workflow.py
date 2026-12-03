@@ -140,7 +140,7 @@ class TestNightlyNeverNamesHeadAsTheRefToWalk:
         _, comments = workflow
         assert "--branch HEAD" in comments, (
             "The comment naming `--branch HEAD` as the value the ingestion "
-            "step must never receive has been removed from the nightly. It is "
-            "load-bearing (#330): it is what a reader adding a branch "
-            "argument back sees before they add it."
+            "step must never receive has been removed from the nightly. Restore "
+            "the warning so the next person editing that command knows not "
+            "to pass this argument (#330)."
         )

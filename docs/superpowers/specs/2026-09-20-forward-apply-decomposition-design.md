@@ -177,7 +177,9 @@ changes are processed unchanged") describes behaviour the flag does not affect.
 The rewrite enumerates the six sites, says which helper each now lives in, and
 states the **call-order contract** below.
 
-## Call-order contract (load-bearing)
+<a id="call-order-contract-load-bearing"></a>
+
+## Required call order
 
 1. Per file, in `extracted_files` order. D and A/M/R are mutually exclusive.
 2. Within A/M/R: `_fwd_apply_renamed_head` (R only) → capture

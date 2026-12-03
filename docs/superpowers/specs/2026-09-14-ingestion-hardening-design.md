@@ -205,8 +205,8 @@ EVERY run — the branch can change between runs, so this is not a stamp-if-new
 like the format version.
 
 **Write it after `_graph_format_version_stamp_if_new`, inside the same lease,
-before `_frontier_load`** — but the ordering is defensive, NOT load-bearing,
-and the distinction is worth stating precisely because the obvious reasoning
+before `_frontier_load`**. This order is a precaution, not a requirement for
+correctness. The distinction matters because the obvious reasoning
 gets it wrong. `_graph_format_version_stamp_if_new` no-ops when
 `_graph_has_ingestion_state(db)` is true, which reads like a trap for any new
 `:ingestion/*` fact written ahead of it. It is not: that function's
@@ -380,7 +380,7 @@ them.
 
 **`_forward_apply` decomposition.** ~600 lines with `lifecycle_only` threading
 three distinct behaviours through one body. This is the riskiest item in the
-batch — two load-bearing invariants hang on this function, and #253 records a
+batch. The function relies on two invariants, and #253 records a
 previous lifecycle-adjacent change that segfaulted the suite. Extract ONLY
 along the `lifecycle_only` seams that already exist, with the parity oracle as
 the safety net. If the diff grows beyond a reviewable size, file it as its own

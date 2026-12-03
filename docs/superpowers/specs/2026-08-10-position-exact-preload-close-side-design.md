@@ -247,7 +247,7 @@ exactly the set phase 1 missed: an entity absent from phase 1 either has
 implies `intro_pos > W` and is correctly excluded. The sentinel is excluded by
 the same clause, so no separate `< FOREVER` test is needed.
 
-Clause order matters and is load-bearing: minigraf's `:db/valid-from` and
+Clause order matters because minigraf's `:db/valid-from` and
 `:db/valid-to` pseudo-attributes bind to whichever EAV clause on `?e` most
 recently precedes them, so `[?e :ident ?ident]` must sit immediately above
 them. This is the same constraint `_preload_known_deps` and

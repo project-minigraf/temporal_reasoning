@@ -113,7 +113,7 @@ that determinism is NOT the idempotency argument (see below). Coalescing can
 change a region's low bound and therefore its ident; the write path handles
 that as an ordinary retract-plus-assert of the changed set.
 
-**The `:ident` fact is load-bearing, not decoration.** Unlike frontier-low and
+**The query needs the `:ident` fact to find the regions.** Unlike frontier-low and
 frontier-high, which are fixed idents a query can name literally, the region set
 has to be ENUMERATED. `[?e :entity-type :type/completed-region]` binds `?e` to
 the entity, and minigraf answers that in UUID space -- `_count_commit_entities`
@@ -483,7 +483,8 @@ territory. Out of scope here.
 Real backend throughout, per `docs/testing-conventions.md` -- no `MagicMock`
 fake of `MiniGrafDb`.
 
-Two tests carry the acceptance criteria, and the second is the load-bearing one:
+Two tests cover the acceptance criteria. The second checks that a torn position
+is not skipped.
 
 1. **The skip happens.** Ingest a real repo to completion so `frontier-high`
    is persisted, then add commits to the repo so the linearization grows past
