@@ -562,9 +562,10 @@ which kind it is. On `a → b → c`, `(reachable :dependency/a ?b)` returns `b`
 alone — `c` is silently absent, which is the failure mode to watch for when
 using it for blast-radius analysis.
 
-For genuine transitive traversal, register the recursive clause yourself. It
-accumulates onto the pre-registered ones, so the name keeps working for
-everything it already matched:
+Register the clause below to follow more than one edge. It adds to the
+built-in clauses rather than replacing them: the last edge can be
+`:depends-on`, `:calls`, or `:contains`. Any preceding edges must be
+`:depends-on`.
 
 ```python
 minigraf_rule(rule="[(reachable ?a ?b) [?a :depends-on ?mid] (reachable ?mid ?b)]")
@@ -596,14 +597,14 @@ Once ingestion is complete, query code structure with `:valid-at` for point-in-t
 
 ### Using ingested code structure to scope a change
 
-For the highest-frequency developer task — "which parts of the codebase should I read or
-modify to build feature X or fix bug Y" — treat the ingested graph as a navigation tool,
-not just a history log.
+Use the ingested graph to find files and related code to inspect before making
+a change.
 
-**Blast radius / impact.** Run `reachable` against `:depends-on` in reverse to find the
-entities affected by a change — read and test all of them before you're done. Register
-the recursive clause first: the pre-registered `reachable` is single hop, so without it
-this returns only the direct dependents and silently omits everything behind them.
+**Find paths into a module.** Register the recursive clause before running
+this query. It finds entities with a path to the target: zero or more
+`:depends-on` edges followed by one `:depends-on`, `:calls`, or `:contains`
+edge. Without the added clause, it finds only direct incoming edges of those
+three types. Use the results to decide what to read and test.
 ```python
 minigraf_rule(rule="[(reachable ?a ?b) [?a :depends-on ?mid] (reachable ?mid ?b)]")
 ```
@@ -611,23 +612,22 @@ minigraf_rule(rule="[(reachable ?a ?b) [?a :depends-on ?mid] (reachable ?mid ?b)
 [:find ?desc :where (reachable ?dependent :module/src-auth-py) [?dependent :description ?desc]]
 ```
 
-**Co-change precedent.** Entities sharing the `:introduced-by` or `:modified-in` commit of
-a past similar feature form a template constellation of files worth touching for an
-analogous change today:
+**See what changed together.** Inspect entities linked to a prior commit by
+`:introduced-by` or `:modified-in`. This example lists descriptions of entities
+that the commit modified:
 ```datalog
 [:find ?desc :where [?e :modified-in :commit/abc123def456] [?e :description ?desc]]
 ```
-If a prior feature touched five files in one commit, a similar feature today likely needs
-the same five — or their current equivalents, following `:renamed-to` for anything that
-moved since.
+Inspect the matching entities and their files. Follow `:renamed-to` if a
+file has moved, then check which files the new change needs.
 
-**Centrality.** File-level churn — the count of `:modified-in` edges on a `:type/module` —
-surfaces the load-bearing files near a concept area:
+**Count recorded edits by file path.** For each matching file path, this query
+counts its `:modified-in` records. It does not look at `:introduced-by`.
 ```datalog
 [:find ?desc (count ?c) :where [?m :entity-type :type/module] [?m :modified-in ?c] [?m :description ?desc]]
 ```
 
-**Honest limits — this complements grep/Read, it doesn't replace them:**
+**What the graph cannot tell you:**
 - **Lagging snapshot.** The graph reflects the last ingested commit, not the live tree or
   uncommitted work. Check `minigraf_ingest_status` before trusting it for something just written.
 - **No code text stored.** Names, structure, and history only — still `Read` the actual
@@ -636,8 +636,8 @@ surfaces the load-bearing files near a concept area:
   `:type/function`/`:type/class`/`:type/variable`/`:type/field`, a `:modified-in` edge means
   the entity's own body provably changed (whitespace-only reformatting does not create one).
   For `:type/module`, `:modified-in` fires on every commit that touches the file at all — so
-  the centrality query above is a genuine per-commit file-churn signal, while function-level
-  churn is an independently trustworthy signal in its own right, not a re-derivation of file churn.
+  the query above counts file changes. A function's change history comes
+  from changes to its own body, not from changes elsewhere in the file.
 - **Rename/lifecycle is per-entity and reliable.** `:renamed-from`/`:renamed-to` track true
   introduce/rename/close history for every code entity type — follow it to keep a chain of
   identity across a rename that would otherwise look like an unrelated delete+create.
