@@ -2109,18 +2109,19 @@ today: fusing would remove the ability to change reconciliation ownership
 without also changing emission, and the two exist for different documented
 reasons.
 
-**Call-order contract (load-bearing).** Per file, in `extracted_files`
-order, "D" and "A"/"M"/"R" are mutually exclusive. Within "A"/"M"/"R":
-`_fwd_apply_renamed_head` (R only) runs first; `previous_idents` is captured
-from `state.file_entities` BEFORE `_fwd_reconcile_and_build` runs, because
-that call appends to the same list — capturing after would read the file's
-own new idents as "previously" present and never detect them as removed;
-`_fwd_close_removed_children` (M only) then `_fwd_diff_dependencies` follow.
-After the per-file loop, `_fwd_apply_renamed_pairs` runs BEFORE
-`_fwd_close_renamed_old_paths` — the latter excludes exactly the idents the
-former has just closed with `:renamed-to` linkage, so reversing them
-double-closes every matched rename — then `_fwd_apply_gitlinks`, then the
-retained write tail.
+**Call order.** Process files in `extracted_files` order. A deleted file
+("D") does not go through the added, modified or renamed paths ("A"/"M"/"R").
+For a rename, run `_fwd_apply_renamed_head` first. Capture `previous_idents`
+from `state.file_entities` before `_fwd_reconcile_and_build` appends to the
+same list, so the comparison uses only identifiers that were already there.
+Then run `_fwd_close_removed_children` for modifications and
+`_fwd_diff_dependencies` for the applicable files.
+
+After the per-file loop, keep the existing order so records are written in
+the same sequence. Run `_fwd_apply_renamed_pairs` to close matched entities
+and record their rename links. Then run `_fwd_close_renamed_old_paths`; it
+uses `renamed_pairs` to skip those identifiers and closes the remaining
+children and dependencies. Then apply gitlinks and write the collected records.
 
 **State mutation is DECLARED, not enforced, and that distinction is
 deliberate rather than a shortfall to close later.** Each helper's
