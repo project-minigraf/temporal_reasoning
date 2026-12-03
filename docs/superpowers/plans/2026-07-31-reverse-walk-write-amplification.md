@@ -826,7 +826,7 @@ def _entity_introduced_by_set_provisional_batch(
     calls instead of two writes per ident. _reverse_apply's two loops were
     the only production callers of the per-ident form, at ~1,265 idents per
     commit on a real repository; retracts cost ~13ms against a transact's
-    ~1ms, so the retract batching is the load-bearing half.
+    ~1ms, so batching retracts accounts for most of the savings.
 
     Returns the set of idents whose guess was actually asserted or moved.
 

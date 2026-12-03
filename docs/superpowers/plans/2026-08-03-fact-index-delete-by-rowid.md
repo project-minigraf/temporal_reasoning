@@ -35,7 +35,7 @@ Only one production file changes. The work is small in surface area and large in
 **Task ordering is deliberate and not arbitrary:**
 
 1. **The migration guard lands first**, so at no commit does rowid-based delete code exist without the guard that keeps it away from a v3 file.
-2. **The benchmark lands before the rewrite**, because it is this plan's only genuine red-green signal. Task 3 is a pure performance change that preserves semantics exactly — there is no functional test that passes after and fails before. Verified during planning: on current code `facts_fts` and `facts_dedup` rowids already coincide, because both tables assign `max(rowid)+1` and `insert_facts`/`delete_facts` write them in lockstep. The identity Task 3 depends on therefore holds *accidentally* today and becomes *load-bearing* after. So the invariant tests pin behaviour rather than driving it, and the measurement is what goes red then green.
+2. **The benchmark lands before the rewrite**, because it is this plan's only genuine red-green signal. Task 3 is a pure performance change that preserves semantics exactly — there is no functional test that passes after and fails before. Verified during planning: on current code `facts_fts` and `facts_dedup` rowids already coincide, because both tables assign `max(rowid)+1` and `insert_facts`/`delete_facts` write them in lockstep. Those operations already keep the rowids equal. Task 3 will depend on that equality to delete the correct rows. So the invariant tests pin behaviour rather than driving it, and the measurement is what goes red then green.
 
 Do not "fix" a task's expected-result step because a test passed when the plan said it would. Where a test is expected to pass before the change, the plan says so explicitly and explains why.
 
@@ -425,7 +425,7 @@ Replace the last line of that message with the actual table before committing.
 
 - [ ] **Step 1: Write the invariant tests**
 
-These pin the identity the rewrite makes load-bearing. **They are expected to pass before the change as well as after** — see the ordering note in File Structure: both tables already assign `max(rowid)+1` and are already written in lockstep, so the identity holds accidentally today. Writing them first still matters, for two reasons: they are written against the spec rather than fitted to the implementation, and if the rewrite breaks the identity they are the only thing that catches it.
+These tests check that the two tables assign the same rowid to each fact, as the rewrite requires. **They are expected to pass before the change as well as after** — see the ordering note in File Structure: both tables already assign `max(rowid)+1` and are already written in lockstep, so the identity holds accidentally today. Writing them first still matters, for two reasons: they are written against the spec rather than fitted to the implementation, and if the rewrite breaks the identity they are the only thing that catches it.
 
 Add to `tests/test_fact_index.py`:
 
@@ -548,7 +548,7 @@ Replace the second `con.execute` in `insert_facts`'s loop body (`fact_index.py:2
         )
 ```
 
-`cur.lastrowid` is only read here, after the `if cur.rowcount == 0: continue` guard above it. That ordering is load-bearing: on an *ignored* `INSERT OR IGNORE`, `lastrowid` retains the previous successful insert's value rather than being cleared, so reading it unguarded would point at the wrong row.
+`cur.lastrowid` is only read here, after the `if cur.rowcount == 0: continue` guard above it. Keep that order: on an *ignored* `INSERT OR IGNORE`, `lastrowid` retains the previous successful insert's value rather than being cleared, so reading it unguarded would point at the wrong row.
 
 Append to `insert_facts`'s docstring:
 
@@ -619,7 +619,7 @@ def delete_facts(
     valid_to = '' filter is the normalized-NULL sentinel insert_facts writes,
     corresponding one-to-one with facts_fts's valid_to IS NULL.
 
-    facts_fts is deleted BEFORE facts_dedup, and the order is load-bearing. A
+    Delete the facts_fts row before the facts_dedup row. A
     failure between the two leaves an orphan dedup row: harmless, invisible
     to queries, and cleared by the next delete of that triple. The reverse
     order would leave an orphan facts_fts row -- permanently stale in query
