@@ -75,8 +75,8 @@ async def run_query_benchmark(
             # and every real call site in mcp_server.py/tests/test_mcp_server.py).
             # The reverse order parses without error but silently drops
             # :valid-from (verified empirically: a query with :valid-at before
-            # "now" no longer finds the fact), so getting this order right is
-            # load-bearing for the "seed" entries' bi-temporal semantics.
+            # "now" no longer finds the fact). Keep the map first so the
+            # "seed" entries retain their valid-time bounds.
             db.execute(
                 f'(transact {{:valid-from "{entry["seed_valid_from"]}"}} {entry["seed"]})'
             )

@@ -11,7 +11,7 @@ the instrument that decides that, and it lives in the repo rather than in a
 scratchpad for the same reason probe_lease_drop_cost.py does (#281): the
 numbers in the task reports came from here.
 
-CAVEATS, all load-bearing:
+Requirements for comparing the write traces:
 
 * PYTHONHASHSEED MUST be 0 in every arm. Several ingestion sites iterate sets
   and dicts of strings (current_deps - previous_deps, submodule_paths,
@@ -100,9 +100,8 @@ Usage:
     .venv/bin/python evals/at_scale/probe_forward_apply_write_parity.py \\
         --compare $S/a.jsonl $S/b.jsonl
 
-Everything runs under a `__main__` guard, and that is load-bearing rather
-than style: extraction uses a SPAWN-context ProcessPoolExecutor, so each
-worker re-imports this module. With the body at module level the child re-runs
+Keep the `__main__` guard. Extraction uses a SPAWN-context
+ProcessPoolExecutor, so each worker re-imports this module. With the body at module level the child re-runs
 the repo construction, dies, and takes the pool with it as a BrokenProcessPool
 that looks like an ingestion failure.
 """

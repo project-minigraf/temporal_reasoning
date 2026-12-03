@@ -1916,8 +1916,8 @@ could tell a user *whether their graph is affected*, and rebuilding is not
 free. This is that detection, and nothing more: read-only, no writes, no
 watermark movement.
 
-**Result: zero affected entities, and the positive control is the load-bearing
-half.** A detector that scanned no `:introduced-by` facts at all would also
+**Result: no entity had duplicate introductions. The positive control
+confirms that the detector scanned facts.** A detector that scanned no `:introduced-by` facts at all would also
 report 0, so the distribution was read before the zero was believed:
 
 | measurement | value |
@@ -1996,10 +1996,9 @@ traversal.
 | holding at least one `:introduced-by` | 3,277 |
 | holding **none** | **0** |
 
-The denominator is the load-bearing half and it ships in the result rather
-than living only here: a check that matched no code entities would also report
-0 entities, so every future run re-proves it scanned something instead of that
-being a fact about the day the gate was wired. The report row renders `0 of
+The report includes the number of live code entities scanned. A check that
+matched no code entities would also report zero missing introductions. The
+denominator confirms that each run scanned live code entities. The report row renders `0 of
 3277 code entities`, never a bare `0`, and a run whose denominator is itself 0
 renders as "proved nothing about it" rather than as a pass.
 

@@ -56,9 +56,8 @@ WHAT THIS DOES NOT ESTABLISH.
     the pause cost read +0.957 s where the mean of three read +0.433 s against
     an arithmetic prediction of 0.4 s. Repeat each arm and interleave them.
 
-Everything runs under a `__main__` guard, and that is load-bearing rather than
-style: extraction uses a SPAWN-context ProcessPoolExecutor, so each worker
-re-imports this module. With the body at module level the child re-runs the
+Keep the `__main__` guard. Extraction uses a SPAWN-context
+ProcessPoolExecutor, so each worker re-imports this module. With the body at module level the child re-runs the
 repo construction, dies, and takes the pool with it as a BrokenProcessPool
 that looks like an ingestion failure.
 

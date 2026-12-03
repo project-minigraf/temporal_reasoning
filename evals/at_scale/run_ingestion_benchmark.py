@@ -86,7 +86,8 @@ async def _poll_during_ingestion(
     [progress] lines: --progress-interval (#222 phase 4). Lines go to stdout
     and add no status call.
 
-    #242: both halves of this are load-bearing.
+    #242: run the status query off the event loop, then wait in proportion
+    to the last poll's cost.
 
     The handlers run on a dedicated single-worker executor rather than inline,
     because handle_minigraf_query is synchronous -- calling it on the event
