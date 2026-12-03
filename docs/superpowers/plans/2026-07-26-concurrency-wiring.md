@@ -1309,7 +1309,7 @@ class TestStageAInterleave:
 
     @pytest.mark.asyncio
     async def test_both_frontiers_advance_and_meet(self, tmp_path, monkeypatch):
-        """The load-bearing property: a real run must leave frontier-low and
+        """A real run must leave frontier-low and
         frontier-high adjacent, covering every position exactly once."""
         import mcp_server, frontier_registry
         from minigraf import MiniGrafDb
@@ -1611,7 +1611,7 @@ Widen `_forward_apply` with `lifecycle_only: bool = False`. When true:
 - **Gitlink changes: process fully, unchanged.**
 - **`"A"` and `"M"` files: call `_build_code_triples` for its dict side effects and DISCARD the returned triples.** Do not transact them. `_correction_sweep_apply` owns those entities' facts.
 
-That last rule is load-bearing and is the part most likely to be dropped as redundant. `state.entity_valid_from` after Stage A covers only positions `0..meeting_point`. An entity *introduced* inside the reverse region is absent from it, so a later deletion of that entity within the same region would close with `orig_ts = entity_valid_from.get(ident, commit_ts_iso)` — falling back to the delete commit's own timestamp and producing a wrong (often zero-width) valid interval. Calling `_build_code_triples` and dropping its output keeps `entity_valid_from`, `entity_descriptions`, `file_entities`, `field_class_ident` and `field_static_ident` current at zero fact cost. Ascending sweep order makes the recorded timestamp the correct earliest one, because `_build_code_triples` only writes `entity_valid_from[ident]` when the ident is not already present.
+Keep the call even though its triples are discarded: the sweep needs the state the call updates. `state.entity_valid_from` after Stage A covers only positions `0..meeting_point`. An entity *introduced* inside the reverse region is absent from it, so a later deletion of that entity within the same region would close with `orig_ts = entity_valid_from.get(ident, commit_ts_iso)` — falling back to the delete commit's own timestamp and producing a wrong (often zero-width) valid interval. Calling `_build_code_triples` and dropping its output keeps `entity_valid_from`, `entity_descriptions`, `file_entities`, `field_class_ident` and `field_static_ident` current at zero fact cost. Ascending sweep order makes the recorded timestamp the correct earliest one, because `_build_code_triples` only writes `entity_valid_from[ident]` when the ident is not already present.
 
 Also skip `_watermark_update`, `_frontier_persist_claim` and `_lineage_confirmed_through_update` in this mode — Stage B tracks its own progress through `:ingestion/correction-sweep-through`, and the forward frontier must not appear to advance into the reverse region.
 

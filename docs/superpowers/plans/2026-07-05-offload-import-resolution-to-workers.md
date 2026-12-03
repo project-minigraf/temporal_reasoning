@@ -12,7 +12,7 @@
 
 - Source issue: GitHub #100 — every task below implements one part of its "Proposed split."
 - `_resolve_module_import`'s own signature and matching logic (mcp_server.py:1161-1253) must NOT change — only what dict gets passed to it as `file_entities`, and from where it's called, changes. Every test in `TestResolveModuleImportTieredMatcher` and `TestUnresolvedImportTagging` (tests/test_mcp_server.py:3551-3675+) must keep passing unmodified.
-- `TestRunIngestionConcurrency.test_concurrent_run_matches_sequential_facts` (tests/test_mcp_server.py:2658-2714) is the load-bearing regression test for this refactor — it must keep passing unmodified after every task.
+- `TestRunIngestionConcurrency.test_concurrent_run_matches_sequential_facts` (tests/test_mcp_server.py:2658-2714) checks that concurrent and sequential ingestion produce the same facts. It must pass unchanged after every task.
 - New behavior, called out explicitly by the issue's "Correctness wrinkle to watch": import resolution must reflect the specific historical commit's tree (`git ls-tree -r --name-only <commit_hash>`, filtered to extensions in `_EXT_TO_LANG`), not the incrementally-built `file_entities` dict (which today is pre-seeded from `git ls-files` at HEAD and therefore can incorrectly resolve an import against a file that doesn't exist yet as of the commit being processed). Task 5 adds a regression test for this.
 - No new dependencies — `git ls-tree` follows the exact subprocess convention already used by every other git helper in `mcp_server.py` (`_subprocess.run([...], cwd=repo_path, capture_output=True, text=True, check=True)`).
 

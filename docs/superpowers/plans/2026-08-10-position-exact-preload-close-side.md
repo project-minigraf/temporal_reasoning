@@ -275,7 +275,7 @@ Insert into `mcp_server.py` immediately after `_valid_time_window_clauses` (afte
 def _epoch_ms_to_iso(ms: int) -> str:
     """minigraf's epoch-ms valid-time scale back to millisecond-precision ISO.
 
-    Millisecond precision is load-bearing for the re-admission pass in
+    Keep millisecond precision for the re-admission pass in
     _preload_known_entities, which queries at ISO(vt - 1 ms). Verified against
     minigraf's temporal.rs parse_timestamp: any string containing 'T' goes
     through chrono's DateTime<Utc> parser, which accepts fractional seconds.
@@ -679,7 +679,7 @@ Replace the query and loop:
     return file_deps, dep_valid_from
 ```
 
-Keep the existing clause-ordering comment above the query verbatim — it is still load-bearing.
+Keep the existing comment explaining the required clause order above the query verbatim.
 
 - [ ] **Step 4: Run tests to verify they pass**
 
@@ -1320,7 +1320,7 @@ EOF
 - Consumes: `_build_ts_positions`, `_resume_envelope`, `_iso_to_epoch_ms`, all three modified preloads
 - Produces: no signature change to `_load_ingestion_preload_state` itself
 
-**The `t_hi_ms` guard is load-bearing.** `t_hi_ms` must be derived from `_resume_envelope(commit_metadata, watermark_pos)` **before** the existing `if entity_valid_at is None: entity_valid_at = resume_valid_at` fallback. When `watermark_pos is None` but a watermark exists (absent from this linearization), `resume_valid_at` is a real `ts(W)`; letting that become `t_hi_ms` would hand the deps and pins queries a widened prefilter with the position filter disabled — precisely the widening #245 forbids.
+**Compute `t_hi_ms` before the fallback.** `t_hi_ms` must be derived from `_resume_envelope(commit_metadata, watermark_pos)` **before** the existing `if entity_valid_at is None: entity_valid_at = resume_valid_at` fallback. When `watermark_pos is None` but a watermark exists (absent from this linearization), `resume_valid_at` is a real `ts(W)`; letting that become `t_hi_ms` would hand the deps and pins queries a widened prefilter with the position filter disabled — precisely the widening #245 forbids.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -1396,7 +1396,7 @@ In `_load_ingestion_preload_state`, replace the bound derivation and the three c
     #
     # t_hi_ms is derived from _resume_envelope BEFORE entity_valid_at's
     # fallback below, and stays None whenever watermark_pos is None. That
-    # guard is load-bearing: a watermark that exists but is absent from this
+    # order matters: a watermark that exists but is absent from this
     # linearization leaves resume_valid_at a real ts(W) while disabling the
     # position filter, and letting that become t_hi_ms would hand the deps and
     # pins queries a WIDENED prefilter with no position clause -- exactly the

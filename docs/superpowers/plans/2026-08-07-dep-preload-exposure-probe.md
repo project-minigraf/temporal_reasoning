@@ -151,7 +151,7 @@ async def _poll_during_ingestion(
     Returns (status_latencies, query_latencies, poll_offsets); latencies in
     seconds, offsets in seconds since polling began.
 
-    #242: both halves of this are load-bearing.
+    #242: both parts of the polling design are required.
 
     The handlers run on a dedicated single-worker executor rather than inline,
     because handle_minigraf_query is synchronous -- calling it on the event
