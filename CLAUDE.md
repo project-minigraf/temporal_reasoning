@@ -173,7 +173,8 @@ every kill point:
 - `_run_ingestion` holds one extended lease for the whole run; inner leases join.
   Hooks (`use_hook_lease_deadline`, 5 s) SPOOL to `<graph>.spool/` while ingestion
   owns the graph; ingestion drains at window boundaries. The server process never
-  spools or drains. Don't lengthen any other holder's lease without an escape hatch.
+  spools or drains. Before extending any other holder's lease, provide a way for
+  waiting work to proceed.
 - Every lease that writes index rows commits `index_con` before release — use
   `_db_lease_async_committing_index`. Window boundaries fall only between fully
   swept commits.
