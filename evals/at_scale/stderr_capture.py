@@ -70,8 +70,8 @@ _SWEEP_SUMMARY_RE = re.compile(
 # v2.0.0-1-gccdc85e, whose single extra commit is docs-only and touches no .rs).
 # Every one of them is a `re.search` below, never a match/fullmatch, which is
 # what makes 2.0.0's new `[CODE] ` prefix inert here: `[INT-049] ...` still
-# contains the substring. That is load-bearing, not incidental -- anchoring any
-# of these would silently break them on 2.0.0.
+# contains the substring. Anchoring any of these patterns would silently
+# stop it from matching on 2.0.0.
 #
 # COVERAGE GAP -- THIS MODULE CANNOT SEE SILENT CORRUPTION. Measured on 2.0.0
 # with a before/after fact COUNT on one graph (see the issue for the sweep):

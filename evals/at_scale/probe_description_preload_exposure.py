@@ -94,8 +94,8 @@ def census_distinct_values(facts: Sequence[Dict]) -> Dict[str, Dict]:
     Every type in ENTITY_TYPES appears in the output even with no facts. A
     type missing from the report and a type with zero exposure are different
     claims, and _collect's per-type `except Exception: pass`
-    (mcp_server.py:7491-7492) makes the difference load-bearing: a swallowed
-    query failure for one type must not read as a clean zero.
+    (mcp_server.py:7491-7492) can hide a query failure for one type.
+    Do not report that failure as zero exposure.
 
     offending_idents carries the values verbatim, sorted, because a nonzero
     census escalates this work to a full sweep and the escalation starts from
@@ -271,7 +271,7 @@ def load_description_facts(db) -> List[Dict]:
     _preload_known_entities' own per-type loop, so the population measured is
     the population that function actually loads.
 
-    CLAUSE ORDER IS LOAD-BEARING. [?e :description ?desc] must be the EAV
+    Clause order matters: [?e :description ?desc] must be the EAV
     clause immediately preceding the :db/valid-from / :db/valid-to
     pseudo-attributes, because those bind to whichever EAV clause on ?e most
     recently precedes them. [?e :ident ?ident] therefore goes BEFORE

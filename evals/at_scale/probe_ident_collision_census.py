@@ -141,7 +141,7 @@ def group_by_ident(
 ) -> Dict[str, List[EntityInput]]:
     """Group DISTINCT inputs by the ident ident_fn assigns them.
 
-    Distinct is load-bearing: an unchanged name arrives once per commit that
+    Count each distinct input once. An unchanged name arrives once per commit that
     touched its file, and counting occurrences would report every entity in
     the repository as colliding with itself.
     """

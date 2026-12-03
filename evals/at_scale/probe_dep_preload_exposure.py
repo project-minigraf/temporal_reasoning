@@ -459,8 +459,8 @@ def position_correct_file_entities(
     any date bound, and so vanishes from _preload_known_entities' output at w.
     Here it stays live, because max(close positions) > w.
 
-    Values are empty lists: only the KEYS (the paths) are load-bearing
-    downstream. _preload_known_deps reads only `for file_path in
+    The map stores an empty list for each path. Later checks use only
+    the paths, not the lists. _preload_known_deps reads only `for file_path in
     file_entities`, and position_exact_live_edges only
     _code_ident("module", file_path) over the same keys.
 

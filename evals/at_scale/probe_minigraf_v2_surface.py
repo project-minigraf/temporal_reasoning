@@ -360,13 +360,13 @@ def section_precheck() -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
-# Section 5: crash recovery, and whether _clear_stale_lock is load-bearing
+# Section 5: reopening after a SIGKILL and whether _clear_stale_lock is needed
 # ---------------------------------------------------------------------------
 
 def section_stale_recovery() -> dict[str, Any]:
     """Does a HARD-KILLED holder leave the graph unopenable?
 
-    Load-bearing for #284 item 5's staging decision. mcp_server carries a
+    This informs the staging decision in #284 item 5. mcp_server carries a
     stale-lock self-heal (_clear_stale_lock, driven from _open_for_lease); the
     question is whether deleting it is safe on the version we actually run.
 

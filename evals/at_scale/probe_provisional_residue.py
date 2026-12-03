@@ -81,8 +81,8 @@ def require_complete_run(metrics: dict[str, Any]) -> None:
        of anything.
     2. The stderr capture was incomplete (stderr_capture_complete is False, or
        a tee_failure key is present). This mirrors run_ingestion_benchmark's
-       _exit_code, which already fails such a run as unverifiable, and it is
-       load-bearing HERE because N comes from that same capture: a truncation
+       _exit_code, which already fails such a run as unverifiable. This probe
+       counts N from the same capture, so a truncation
        makes N a lower bound of unknown extent, and a capture that died before
        the sweep summary was ever emitted makes N read 0. Combined with M == 0
        -- which an aborted run makes likely -- the probe would otherwise write
