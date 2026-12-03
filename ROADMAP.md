@@ -114,7 +114,7 @@ production-viability story:
 |---|---|---|
 | #103 | Synchronous startup work blocks the MCP handshake on large graphs | Offloaded `_run_ingestion`'s startup preload phase to a worker thread (`run_in_executor`) |
 | #111 (+#113) | Renames/moves not tracked — identity is path-derived, so history fractures into duplicate disconnected entities; also, fields/static members/globals were never extracted as entities at all | Rename/move tracking added (entity identity survives path changes); field/static-member/global-variable extraction added to the AST pass |
-| #115 | Vendored/3rd-party subtrees (V8, ICU, boost, node_modules) ingested as first-class entities, bloating the graph and drowning retrieval in noise | Path-ignore config for git ingestion |
+| #115 | Ingesting vendored dependencies (V8, ICU, Boost, node_modules) filled the graph and search results with unrelated entities | Path-ignore config for git ingestion |
 | #116 | AST extraction ran on a GIL-bound thread pool — a single mega-commit could peg CPU for hours and make the MCP server unresponsive | Moved extraction off the GIL-bound thread pool |
 | #117 | `rank-bm25` optional-extra absence silently degrades hook-side retrieval to an ~82s/7GB path | First promoted `rank-bm25` to a core dependency; superseded days later when #118's persisted index shipped and the in-memory BM25 path (`FactIndex`/`IndexCache`, `rank-bm25` itself) was deleted outright as unreachable (#148) |
 | #118 | In-memory BM25 index is a per-process singleton; the `UserPromptSubmit` hook is a fresh short-lived process every turn, so retrieval was always cold and returned nothing | Persisted, mmap-able on-disk SQLite FTS5 index (`fact_index.py`), bi-temporal, shared across processes — the in-memory BM25 path this replaced no longer exists in the codebase |
@@ -176,11 +176,9 @@ The bi-temporal model partially addresses (2): wrong facts can be retracted with
 
 ### When this matters
 
-There are two reasons to do this work, and they apply to different deployments.
+**Local single-user use (today).** Data stays on the user's machine, where the user can inspect the `.graph` file and correct wrong facts. That keeps the risk manageable, but users need to see what the plugin does now: what it sent to the agent, what it stored, and whether the agent used the facts. Otherwise they cannot tell what the plugin did for them. #401 proposes the first set of features for this: a status line, `memory_trace`, a usage signal, provenance tags, `memory_summarize`, a `stats` command, and a session report. #402 depends on #401 and proposes plugin commands for the existing MCP tools, starting with Git ingestion.
 
-**Adoption (local single-user, today).** For a local developer tool, stored data stays on the user's machine, the user can inspect the `.graph` file directly, and wrong facts can be corrected manually, so the safety risk is manageable. But if the user cannot see what memory injected, what it stored, or whether the agent used it, the plugin has no visible value. Visibility is therefore needed now, not only for hosted use. The first slice (status line, `memory_trace`, usage signal, provenance tags, `memory_summarize`, `stats` command, session report) is tracked in #401. Plugin commands for the existing tools, starting with git ingestion, follow in #402.
-
-**Safety (hosted or multi-tenant, later).** For any hosted or multi-tenant deployment the full observability layer is a prerequisite, including confidence scores, provisional extraction, the correction pass and scoped injection. These stay deferred until after the #401 slice and Phase 5 production use.
+**Hosted or multi-tenant use (later).** These deployments require the full set of features for inspecting and correcting memory, including confidence scores, provisional extraction, a correction pass, and limits on which facts can be sent to the agent. This work stays deferred until after the first set of features in #401 and Phase 5 production use.
 
 ## Backlog (unscheduled)
 
