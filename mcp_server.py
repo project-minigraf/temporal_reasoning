@@ -13691,14 +13691,10 @@ def _fwd_apply_renamed_pairs(
     being true at the very commit that created it. Same rule, same reason, as
     _fwd_apply_renamed_head's module pair.
 
-    CALL-ORDER OBLIGATION (design call-order contract, item 3): this pass MUST
-    run BEFORE _fwd_close_renamed_old_paths. That pass closes a renamed-away
-    path's leftover children as PLAIN removals and excludes exactly the old
-    idents closed here -- it rebuilds the exclusion set from this same
-    renamed_pairs list. Reversing the two, or interleaving them, closes every
-    matched old ident TWICE: once with :renamed-to linkage here and once as a
-    bare removal there. The obligation is stated in both docstrings on purpose;
-    a reader who opens only one of them must still learn it.
+    Run this pass before _fwd_close_renamed_old_paths to preserve the order
+    of close records. It closes the matched old entities and records their
+    rename links. The next pass reads the same renamed_pairs list to skip
+    those identifiers and close the other children.
 
     Contract derived from the code, INDIRECT reaches included: the close itself
     is _fwd_close_entity's, and through it _resolve_introduced_by's and
@@ -13770,23 +13766,15 @@ def _fwd_close_renamed_old_paths(
     those leak open forever under the old path while their replacements open
     under the new one.
 
-    CALL-ORDER OBLIGATION (design call-order contract, item 3): this pass MUST
-    run AFTER _fwd_apply_renamed_pairs. renamed_covered_idents below is
-    rebuilt from renamed_pairs precisely to skip the idents that pass has
-    already closed WITH :renamed-to linkage; running this one first (or
-    interleaving them) closes each of those a SECOND time, as a bare removal.
-    The obligation is stated in both docstrings on purpose; a reader who opens
-    only this one must still learn it. Note that it is the ORDER that carries
-    the guarantee, not the exclusion set: the set is computed from the same
-    list either way, but the entities are only already closed+purged if the
-    other pass has run.
+    Run this pass after _fwd_apply_renamed_pairs to preserve the order of
+    close records. Build renamed_covered_idents from renamed_pairs and skip
+    those identifiers whether or not they are still listed under the old path.
+    Close the remaining children as removals.
 
-    THE `list(...)` COPY IS LOAD-BEARING, not stylistic. _fwd_close_entity
-    (via _forget_closed_entity) removes the ident from
-    state.file_entities[r_old_path] IN PLACE as it purges, so iterating that
-    list directly would skip every second ident and leave each skipped entity
-    open forever. _fwd_apply_deleted_file's loop carries the identical hazard
-    and the identical copy.
+    Iterate over a copy. _fwd_close_entity calls _forget_closed_entity, which
+    removes entries from state.file_entities[r_old_path] in place. Iterating
+    the original list would skip entries and leave entities open. The
+    _fwd_apply_deleted_file loop makes a copy for the same reason.
 
     The old module ident is skipped explicitly. Under today's ordering that
     guard is redundant, and the redundancy rests on TWO facts rather than one:
@@ -14159,10 +14147,10 @@ def _forward_apply(
       which appends to that same file_entities list -- capturing after would
       read the file's own new idents as "previously" present and never
       detect them as removed.
-    * _fwd_apply_renamed_pairs runs BEFORE _fwd_close_renamed_old_paths: the
-      latter excludes exactly the idents the former has just closed with
-      :renamed-to linkage, so reversing the two double-closes every matched
-      rename.
+    * Run _fwd_apply_renamed_pairs before _fwd_close_renamed_old_paths to
+      preserve the write order. The first pass closes matched entities and
+      records rename links; the second skips those identifiers using the
+      same renamed_pairs list.
     * _fwd_apply_gitlinks runs after both of the above, and then the write
       tail below runs last.
     """
@@ -14227,10 +14215,9 @@ def _forward_apply(
     # above (Task 5) since it comes from git's own -M
     # detection, not this commit-wide matcher.
     #
-    # These three passes are ORDER-DEPENDENT and must stay in this order (the
-    # design's call-order contract, items 3 and 4): _fwd_close_renamed_old_paths
-    # excludes exactly the idents _fwd_apply_renamed_pairs has just closed with
-    # :renamed-to linkage, so swapping them double-closes every matched rename.
+    # Keep the pass order so records are written in the existing sequence.
+    # The first pass closes matched entities and records rename links. Old-path
+    # cleanup uses renamed_pairs to skip those identifiers and close the rest.
     _fwd_apply_renamed_pairs(db, ctx, state, writes, renamed_pairs)
     _fwd_close_renamed_old_paths(db, ctx, state, writes, renamed_pairs)
     _fwd_apply_gitlinks(db, ctx, state, writes, gitlink_changes, gitmodules_map)
