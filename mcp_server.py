@@ -116,9 +116,9 @@ _db_native_lock = threading.RLock()
 #
 # None of this can be prevented in Python, so it is DETECTED, not closed: see
 # _DbLeaseManager._detect_leaked_handle. Detection turns it into a named
-# diagnostic plus a retry failure at the next acquire, not corruption -- which
-# is why _run_ingestion's `e.__traceback__ = None` (Stage B) is still
-# load-bearing rather than a leftover from the pre-proxy mechanism.
+# diagnostic plus a retry failure at the next acquire, not corruption -- so
+# clearing `e.__traceback__` in `_run_ingestion` (Stage B) is still needed
+# after the switch to proxies.
 
 # Module-level server reference — set after server creation for MCP sampling
 _server_ref: Optional[Server] = None
@@ -4779,9 +4779,9 @@ _NIL_VALUE_PATTERN = re.compile(
 def _has_nil_valued_triple(facts_str: str) -> bool:
     r"""True if facts_str contains a triple whose VALUE is a bare `nil`.
 
-    Quoted strings are blanked before the scan, and that is load-bearing
-    rather than tidy: a note written ABOUT this defect carries the offending
-    triple as prose, so a raw text scan would refuse a legitimate write.
+    Blank quoted strings before scanning. A note describing this defect
+    may quote the offending triple, and scanning the quoted text would
+    reject a valid write.
     `_FACTS_TRIPLE_PATTERN` shares the blind spot but pays only a spurious
     index row for it -- here the cost is a rejected write, so this scan cannot
     inherit the shortcut. Blanking leaves `#uuid ""`, which `_TAGGED_LITERAL`
@@ -5577,8 +5577,8 @@ def _canonical_ident(entity_type: str, value: str) -> str:
     strips leading/trailing hyphens. Originally ported from _to_kw() in
     minigraf-examples' LlamaIndex integration.
 
-    #263 — TWO deliberate departures from that original rule, both load-bearing
-    for identity and neither safe to "simplify" away:
+    #263 changes two parts of the original rule so distinct names keep
+    distinct identifiers. Keep both rules:
 
     1. '_' is INSIDE the allowed charset, so a private marker survives. Mapping
        it to '-' made `foo` and `_foo` (and `__init__` and `_init`) the same
@@ -6377,9 +6377,9 @@ def _build_close_triples(
 
     DO NOT FOLD THIS INTO _fwd_close_entity (#346). Since that helper absorbed
     the six repeated close sequences this function has exactly ONE production
-    caller, which makes it look like an inlining candidate. It is not: the
-    entity_type_kw-vs-close_entity_type branch above is load-bearing for the
-    submodule-remove case (#137), where the ident reuses the "module" prefix
+    caller, but do not inline it into `_fwd_close_entity`. It needs the
+    `entity_type_kw` vs `close_entity_type` branch for submodule removal
+    (#137), where the ident reuses the "module" prefix
     while the real :entity-type is :type/external-dependency, so deriving the
     keyword from the prefix would retract a fact that was never asserted.
     Checked, #346 task 4: that branch is named by NO test in tests/ -- this
@@ -9053,7 +9053,7 @@ def _entity_introduced_by_set_provisional_batch(
     writes per ident. _reverse_apply's two loops were
     the only production callers of the per-ident form, at ~1,265 idents per
     commit on a real repository; retracts cost ~13ms against a transact's
-    ~1ms, so the retract batching is the load-bearing half.
+    ~1ms, so batching retractions addresses the larger measured cost.
 
     Returns the set of idents whose guess was actually asserted or moved --
     NOT those already at commit_ident. _reverse_apply records exactly this set
@@ -9522,9 +9522,8 @@ MINIGRAF_SCHEMA: Dict[str, Dict[str, Dict[str, type]]] = {
         # attribute outside its allowed set, querying the live graph directly,
         # so dropping this line makes an audit run silently delete the very
         # stamp that protects the graph from being read under the wrong ident
-        # rule. :branch (#222 phase 5) is load-bearing for the same reason --
-        # it is the discriminator that tells a force-push orphan apart from a
-        # second branch ingested into the same graph, and an audit that
+        # rule. Keep :branch (#222 phase 5) too: it distinguishes a force-push
+        # orphan from a second branch ingested into the same graph. An audit that
         # retracted it would make every orphan count uninterpretable.
         "optional": {":hash": str, ":alias": str, ":last-run-at": str, ":last-commit": str,
                      ":total-ingested": int, ":version": int, ":branch": str},
@@ -10067,9 +10066,10 @@ def _apply_extracted_facts(
     """_transact_extracted_facts' write, against a db the caller already
     leases, with no checkpoint. Shared with the spool drain (#379), which runs
     inside ingestion's lease and passes ingestion's batched index_con so the
-    run keeps one SQLite writer. Not load-bearing today -- every drain site
-    runs just after that connection committed, so a separate writer would not
-    block (ablation-checked) -- but a drain placed where the run holds an open
+    run keeps one SQLite writer. No current drain site requires sharing
+    `index_con`: each runs just after the connection commits, so a separate
+    writer would not block (ablation-checked). But a drain placed where
+    the run holds an open
     index transaction would block on a second writer (#347's shape).
     """
     stored = 0
@@ -11424,8 +11424,8 @@ def _valid_time_window_clauses(valid_at_ms: Optional[int]) -> str:
 def _epoch_ms_to_iso(ms: int) -> str:
     """minigraf's epoch-ms valid-time scale back to millisecond-precision ISO.
 
-    Millisecond precision is load-bearing for the re-admission pass in
-    _preload_known_entities, which queries at ISO(vt - 1 ms). Verified against
+    Keep milliseconds for the re-admission pass in _preload_known_entities,
+    which queries at ISO(vt - 1 ms). Verified against
     minigraf's temporal.rs parse_timestamp: any string containing 'T' goes
     through chrono's DateTime<Utc> parser, which accepts fractional seconds.
     Pinned by test_valid_at_accepts_millisecond_precision.
@@ -12004,7 +12004,7 @@ def _preload_walk_state_at(
     #
     # t_hi_ms is derived from _resume_envelope BEFORE entity_valid_at's
     # fallback below, and stays None whenever watermark_pos is None. That
-    # guard is load-bearing: a watermark that exists but is absent from this
+    # guard matters because a watermark that exists but is absent from this
     # linearization leaves resume_valid_at a real ts(W) while disabling the
     # position filter, and letting that become t_hi_ms would hand the deps and
     # pins queries a WIDENED prefilter with no position clause -- exactly the
@@ -12738,8 +12738,8 @@ def _reverse_apply(
     # is also the symptom half of the 2c interleaving (a sweep confirms an
     # entity, then this walk descends past it). Suppressing the edge does
     # not fix that entity's lineage -- reverse walk must never clobber an
-    # authoritative :introduced-by -- so 2c's gap-closed precondition stays
-    # load-bearing; this only stops the contradictory fact being written.
+    # authoritative :introduced-by, so 2c still requires the gap to be closed.
+    # This check only prevents the contradictory edge from being written.
     authoritative_modified_triples = []
     for ident, intro_ident in already_authoritative_touched:
         if unchanged_by_ident.get(ident, False):
@@ -14137,7 +14137,7 @@ def _forward_apply(
     function's own body/write-tail, so #342's watermark rationale above
     keeps its single copy site rather than being duplicated into a helper.
 
-    Call-order contract (load-bearing, #346 PR 2):
+    Required call order (#346 PR 2):
 
     * Per file, in `extracted_files` order. "D" and "A"/"M"/"R" are mutually
       exclusive.
@@ -15659,8 +15659,8 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
             await loop.run_in_executor(
                 write_executor, _graph_format_version_stamp_if_new, db, run_ts_iso, index_con,
             )
-            # #222 phase 5 item B. AFTER the format stamp, never before --
-            # defensive, not load-bearing: _graph_has_ingestion_state's
+            # #222 phase 5 item B. This write comes after the format stamp
+            # as a precaution, not a requirement: _graph_has_ingestion_state's
             # disjunction is exactly three reads (_watermark_query and
             # _frontier_read_bounds on each fixed frontier), so this fact is
             # invisible to it and the stamp fires correctly either way.
