@@ -401,7 +401,7 @@ def delete_facts(
     documented as a precondition rather than enforced, since a runtime check
     on the hot per-triple path would cost more than the unreachable case.
 
-    facts_fts is deleted BEFORE facts_dedup, and the order is load-bearing. A
+    The facts_fts row must be deleted before the facts_dedup row. A
     failure between the two leaves an orphan dedup row: harmless, invisible
     to queries, and cleared by the next delete of that triple. The reverse
     order would leave an orphan facts_fts row -- permanently stale in query
@@ -616,12 +616,10 @@ def rebuild_index(
         # connect so a racer that swaps the path afterwards is detectable;
         # when the path is empty, sqlite3.connect creates the file eagerly
         # (before any statement runs), so re-sampling after it yields the
-        # identity of the file this connection actually holds. That second
-        # sample is the load-bearing one: the failure this guards against
-        # struck a process that found NO file at the path, had connect create
-        # one, and then lost it to a racer's unlink -- an interleaving that a
-        # before-connect sample alone cannot see, because there was no file
-        # to name at the time.
+        # identity of the file this connection actually holds. The second
+        # sample is necessary. In the observed race, the path was empty, connect
+        # created the file, and another process unlinked it. A sample taken
+        # before connect cannot detect that case because no file existed yet.
         #
         # Not airtight, and cannot be: a racer that swaps the path in the
         # window between this stat and the connect leaves us holding an

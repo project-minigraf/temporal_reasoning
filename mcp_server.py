@@ -9118,14 +9118,14 @@ def _entity_introduced_by_set_provisional_batch(
         to_mark.append(entity_ident)
         moved.add(entity_ident)
 
-    # #390: the guess and its marker go down in ONE transact. Written apart,
+    # #390: write the guess and its marker in one transaction. Written apart,
     # a kill between them left a guess with no marker, which every reader
     # takes for an authoritative introduction -- permanently. Both are at
     # commit_ts_iso on different entities, so minigraf#287 cannot collapse
     # them. The retract stays separate (minigraf has no mixed write), and
     # that window is safe: only an already-MARKED guess is ever moved, so a
     # kill there leaves a marked entity with no :introduced-by, which the
-    # resumed walk re-guesses as #313's torn shape.
+    # resumed walk re-guesses; this is #313's torn shape.
     to_transact.extend(_lineage_marker_facts(db, to_mark))
     if to_retract:
         _retract(db, "[" + " ".join(to_retract) + "]", index_con=index_con)
@@ -9748,19 +9748,14 @@ def _rebuild_index_from_graph() -> None:
     Datalog rescan happens post-launch (everywhere else is incremental via
     _transact/_retract) -- triggered by fact_index.needs_backfill().
 
-    Uses two separate queries rather than one combined query, deliberately:
-    a query combining a bound clause ([?e :ident ?ident]) with a free clause
-    sharing the same entity variable ([?e ?a ?v]) is a strictly riskier
-    Datalog shape to depend on than it looks -- its join semantics for a
-    shared free variable aren't something this codebase documents or tests
-    elsewhere, unlike a plain single-purpose lookup query. Concretely,
-    against a stale minigraf==1.1.1 (older than this project's pinned
-    minigraf>=1.2.1 floor, but observed installed on one dev machine's
-    non-project Python), that combined-clause query collapsed to returning
-    only the single triple that satisfied the bound clause, discarding
-    every other fact the entity had -- not reproduced under the pinned
-    1.2.1. The two-query form removes the dependency on that join shape
-    either way, at the cost of one extra query on this rarely-run path.
+    Use two queries: look up the entity by ident, then retrieve its facts.
+    A combined query would share ?e between a bound clause
+    ([?e :ident ?ident]) and a free fact scan ([?e ?a ?v]). The codebase does
+    not otherwise document or test that join. On one developer's non-project
+    Python with MiniGraf 1.1.1, it returned only the ident triple and omitted
+    the entity's other facts. This was not reproduced with the project's
+    minimum version, 1.2.1. Either way, using two queries avoids relying on
+    that join at the cost of one extra query on this rarely used path.
     _preload_known_entities never combines the two: it always names every
     attribute explicitly (?path, ?desc, ?date) instead of using a free
     [?e ?a ?v] clause, so matching its clause *ordering* alone (which this
@@ -9950,9 +9945,10 @@ def handle_memory_prepare_turn(user_message: str) -> str:
 
     nav_nudge = ""
     if _looks_like_navigation_task(user_message):
-        # Answered from the fact index, never a graph lease (#353): the lease
-        # cost a handle open plus an aggregate scan on every nav-shaped
-        # prompt, and under contention blocked ~3.1 s and then lost the nudge.
+        # For code navigation, use the fact index, never a graph lease (#353).
+        # The lease opened a graph handle and ran an aggregate scan on each
+        # navigation prompt. Under contention, it blocked for about 3.1 seconds
+        # and left the navigation suggestion out.
         try:
             if fact_index.has_commit_entities(path):
                 nav_nudge = _NAV_NUDGE
@@ -16311,19 +16307,19 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                 # are gone, so its `existing is None` branch would write
                 # lo == hi and lose the top bound.
                 #
-                # Gated on completed_all, like Stage B and both folds below,
-                # and NOT merely for symmetry. On the shutdown break `pending`
+                # Require completed_all here, as in Stage B and both folds below,
+                # because a flush on shutdown could mark unapplied positions complete.
+                # On the shutdown break, `pending`
                 # is still non-empty, and those entries are positions claimed
                 # and queued for extraction but never applied -- nothing
                 # persisted a claim for them. :lo-hash is a RANGE bound, so an
-                # ungated flush down to a skipped span's lo would swallow them
+                # ungated flush down to a skipped span's lo would cover these positions
                 # and declare them complete: the next run's _frontier_load
                 # would read the gap as closed and never re-walk commits that
-                # have no entity in the graph at all. #326's own shape makes
-                # that the LIKELY case rather than an exotic one -- skips are
+                # have no entity in the graph at all. #326 makes this likely: skips are
                 # retired inline in submit_next and never occupy `pending`, so
-                # the genuine tip claims sit there while the skipped span is
-                # driven far below them. And _shutdown_requested is set by
+                # claims near the tip remain pending while the skipped span extends
+                # well below them. And _shutdown_requested is set by
                 # plain stdin EOF at session end, not just by a signal.
                 #
                 # Skipping the flush costs nothing real: the completed-region
@@ -16912,15 +16908,15 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                 file=sys.stderr,
             )
     finally:
-        # The checkpoint policy is a separate story from write_executor
+        # The checkpoint policy needs cleanup separate from write_executor
         # above: it is installed just after write_executor is created,
         # several statements above the `try` that owns the finally clearing
         # it in the normal case (see that finally's own comment). A failure
         # in that gap -- e.g. _frontier_load's one-time migration -- skips
         # that inner finally entirely. A `finally` here (rather than another
-        # `except Exception`) is required, not just belt-and-suspenders:
-        # `except Exception` does not catch BaseException-rooted control
-        # flow (asyncio.CancelledError, KeyboardInterrupt, SystemExit), so a
+        # `except Exception`) is required:
+        # `except Exception` does not catch BaseException subclasses such as
+        # asyncio.CancelledError, KeyboardInterrupt, or SystemExit, so a
         # cancellation landing in that same gap would still leak the policy
         # with only an `except Exception` clear. Idempotent with the inner
         # finally's own clear on every path that reaches it (#241).
