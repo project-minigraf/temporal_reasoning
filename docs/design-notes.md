@@ -198,9 +198,8 @@ measured graph with **zero bytes on stderr and zero `error_signals`**, so
 `stderr_capture.py` — the tier's other detector — reported it clean. The
 at-scale gate now fails on any divergence, with NO tolerance, because a clean
 audit diverges by exactly zero — verified on the 822-commit at-scale graph, at
-a cost of 0.8s. Two normalizations buy that exactness and both are
-load-bearing: index entities are mapped forward into UUID space the way
-minigraf derives them (`uuid5(NAMESPACE_OID, ":the/ident")`), and graph values
+a cost of 0.8s. Matching exactly requires two normalizations: index entities are mapped
+forward to UUIDs the way minigraf derives them (`uuid5(NAMESPACE_OID, ":the/ident")`), and graph values
 are rendered back into the datalog text the index stored (`_index_text`:
 minigraf returns `1`, the index holds `'1'`).
 
@@ -243,9 +242,9 @@ being blamed for what it cannot hold. Rejection is all-or-nothing for the
 block — a partial write the caller cannot detect from `ok:True` is worse than
 a refusal.
 
-Two things the guard depends on. It blanks quoted strings before scanning, and
-that is load-bearing, not tidiness: a note written ABOUT this defect carries the
-offending triple as prose, so a raw scan would refuse a legitimate write.
+The guard depends on two things. It must blank quoted strings before
+scanning. A raw scan would reject a legitimate write if a note about the
+defect included the offending triple as prose.
 `_FACTS_TRIPLE_PATTERN` shares that blind spot but pays only a spurious index
 row for it; here the cost is a rejected write. And the trailing `\]` is what
 makes the unanchored `nil` safe, exactly as for `true`/`false` —
@@ -799,8 +798,8 @@ package version, so the published 0.7.0 told every client it was `1.29.1` — a
 number that moved with a user's `mcp` resolution and never with a release
 here. `_package_version()` (mcp_server.py) reads
 `importlib.metadata.version("temporal-reasoning")` first, then
-`.claude-plugin/plugin.json`, then gives up with `unknown`. Both sources are
-load-bearing and neither covers the other: plugin.json is NOT in the wheel
+`.claude-plugin/plugin.json`, then returns `unknown`. Neither source can replace
+the other: `plugin.json` is **not** in the wheel
 (`py-modules` ships four `.py` files and nothing else), so an installed
 package has only metadata; and a dev install writes a real
 `temporal_reasoning-0.0.0.dist-info` carrying the placeholder that only
@@ -1235,9 +1234,8 @@ per-commit cost SHAPE the rest of this section describes. It is stated here
 rather than left to be found only in an ephemeral report, the way the
 handle-drop checkpoint cost above is documented in comparable detail.
 
-**The end-of-walk flush refuses a skipped-span persist on a DISJUNCTION,
-`lo_pos > floor or len(sources) > 1`, and both halves are load-bearing — do
-not describe either as covering the other.** `_frontier_persist_span`'s
+**The end-of-walk flush refuses a skipped-span persist if `lo_pos > floor`
+or `len(sources) > 1`. Each check covers a different case.** `_frontier_persist_span`'s
 union is advance-only and GAP-BLIND: it bridges from a flush target's
 EXISTING on-disk `:hi-hash` to the flushed span's hi in one shot, proving
 nothing about what lies in between. `lo_pos > floor` catches the shape
@@ -1422,9 +1420,9 @@ compares commit counts that are correct.
 The merge rule is now the module-level `frontier_registry.coalesce_
 intervals`, called from BOTH `_coalesce` and `_frontier_load`'s
 `_frontier_coalesce_loaded` — shared, not mirrored, so the load-time merge
-cannot drift from the claim-time one. It runs AFTER
-`_frontier_promote_base_if_missing`, and that order is load-bearing: the
-survivor rule PRESERVES a base but never manufactures one, so merging first
+cannot drift from the claim-time one. The merge runs after
+`_frontier_promote_base_if_missing`: the survivor rule preserves a base but
+never creates one, so merging first
 would leave the union at a minted ident while `:ingestion/frontier-high`
 stays absent — the very state that function exists to repair.
 
@@ -1633,9 +1631,8 @@ written before any walk, so a run that recorded a branch and then died would
 afterwards read as "already ingested": it would suppress its own format stamp,
 and then be refused by `_graph_format_version_verify` as a
 state-present/stamp-absent pre-#263 graph. That condemns a graph holding no
-ingested data at all. The write is placed after the stamp for the same
-reason — defensively, not load-bearingly, since the fact is invisible to those
-three reads either way.
+ingested data at all. For the same reason, the write follows the stamp as a
+precaution. Those three reads do not see the branch fact either way.
 
 **The branch must be READ before it is written, and 0 is the
 false-but-plausible value the wrong order produces.** `_orphaned_commit_count`
@@ -2020,9 +2017,9 @@ only when something is actually waiting" is not available without building one.
 
 `evals/at_scale/probe_sweep_window_cost.py` is the instrument behind those
 numbers, kept in the repo rather than a scratchpad (precedent:
-`probe_lease_drop_cost.py`, #281). Its own caveats are load-bearing: synthetic
-linear graphs of 0.9-3.2 MB against this repo's ~179 MB real one, no merges,
-and **absolute numbers are NOT comparable across invocation batches** — the
+`probe_lease_drop_cost.py`, #281). The synthetic graphs are 0.9-3.2 MB versus
+this repo's ~179 MB real graph. The synthetic graphs are linear with no
+merges. **Do not compare absolute numbers across invocation batches:** the
 baseline configuration, where neither window nor pause can apply by
 construction, drifted 2.4x between two rounds on the same machine with no code
 change. Run the arms you mean to compare back to back, interleaved, and repeat
@@ -2234,9 +2231,9 @@ reverse one.
 `_correction_sweep_apply` now treats **zero `:introduced-by` AND no live
 `:ident`** as a rebirth: it writes the entity's full candidate triples at this
 commit (`:contains` one per call) and retracts `[ident :modified-in <this
-commit>]`. Both halves are load-bearing, and ablation proves it: without the
-write the entities are not live; without the retract the self-modification
-check and the point-in-time comparison go red. Liveness is what separates a
+commit>]`. Ablation tests confirmed that each change is necessary. Without
+the write, the entities are not live. Without the retraction, the
+self-modification check and point-in-time comparison fail. Liveness is what separates a
 rebirth from #313's torn entity (live, zero values), which keeps the
 fail-safe skip. The check sits only on the zero-values path, so the common
 case pays no extra query. `TestRebirthInsideReverseRegion` runs the parity
