@@ -118,7 +118,7 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'evals.at_scale.probe_f
 
 - [ ] **Step 3: Write the probe**
 
-`evals/at_scale/probe_forward_apply_write_parity.py`. Key requirements, each load-bearing:
+`evals/at_scale/probe_forward_apply_write_parity.py`. Key requirements for the probe:
 
 ```python
 """#346 PR 2: differential write-sequence oracle for the _forward_apply refactor.
@@ -126,7 +126,7 @@ Expected: FAIL — `ModuleNotFoundError: No module named 'evals.at_scale.probe_f
 Records every _db_execute command issued during an ingestion run, tagged with
 the commit being applied, and compares two recordings command-for-command.
 
-CAVEATS, all load-bearing:
+CAVEATS (all must hold):
 
 * PYTHONHASHSEED MUST be 0 in every arm. Several ingestion sites iterate sets
   and dicts of strings (current_deps - previous_deps, submodule_paths,
@@ -442,7 +442,7 @@ def _fwd_apply_deleted_file(
 ```
 
 The body moves unchanged, with two things preserved exactly:
-- `idents = list(state.file_entities.get(file_path, [_code_ident("module", file_path)]))` — the `list(...)` copy is load-bearing (`_forget_closed_entity` mutates that list while the loop walks it) and so is the module-ident default for a file with no recorded entities.
+- `idents = list(state.file_entities.get(file_path, [_code_ident("module", file_path)]))` — copy the list because `_forget_closed_entity` mutates the original during the loop. Keep the module-ident default for a file with no recorded entities.
 - `state.file_entities.pop(file_path, None)` runs after the per-ident loop and before the dep close.
 
 - [ ] **Step 2: Replace the branch with the call**
