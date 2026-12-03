@@ -79,8 +79,8 @@ class TestVerdict:
         assert v == "CONFOUNDED"
 
     def test_growing_intercept_alone_is_real(self):
-        """a grows, b flat: fixed per-commit cost rising with graph size. This
-        disjunct must be load-bearing on its own."""
+        """a grows, b stays flat: fixed per-commit cost rises with graph size.
+        That alone must produce the REAL verdict."""
         v, why = trace_fit.verdict(2.4, 1.05)
         assert v == "REAL"
         assert "a" in why

@@ -7683,7 +7683,7 @@ class TestMatchRenamedEntities:
         on an otherwise-green master purely under concurrent CPU load, twice
         getting misread as a real defect; see #261.
 
-        The `calls` positive control is load-bearing: a flat build count is
+        The `calls` positive control matters: a flat build count is
         evidence of anything only if the larger pool really did evaluate many
         times more pairs. Without it, a matcher that silently stopped scanning
         would sail through.
@@ -10378,8 +10378,8 @@ class TestDivergentRefEndToEnd:
     test_divergent_ref_forces_a_full_correct_rewalk_not_a_skip's docstring
     below, with an empirical reproduction to back it. So `status["this_run"]
     ["skipped"] > 0` is not achievable end-to-end any more under a correct
-    #325 implementation; every test below asserts it stays 0 instead, as a
-    documented, load-bearing fact rather than a silently dropped check.
+    #325 implementation; every test below asserts it stays at zero. This keeps the
+    skip-count check and documents why the expected count changed.
 
     What still IS end-to-end testable, and is what these tests now check:
     a divergent ref forces a full, CORRECT re-walk (no data loss, no
@@ -16220,9 +16220,9 @@ class TestPreloadKnownEntitiesDescriptionValueIsDateBounded:
 
     #257 WAS CLOSED 2026-08-14 as an ACCEPTED residual, and this class is the
     reason closing it is safe: the mechanism stays pinned in the suite instead
-    of in an open issue. The strict marker is load-bearing in the CLOSED
-    direction too -- if someone fixes the preload, this test starts passing and
-    strict=True fails the suite, which is how a silent fix gets noticed. Do not
+    of in an open issue. After closure, the strict marker also catches an unannounced fix:
+    if someone fixes the preload, this test starts passing and strict=True
+    fails the suite. Do not
     delete the marker to make a run green; delete it only together with the fix.
     _preload_known_entities' docstring carries why acceptance is defensible: the
     defect needs one ident with two distinct :description values in disjoint
@@ -19223,8 +19223,8 @@ class TestHandleMemoryPrepareTurnNavigationNudge:
     @staticmethod
     def _seed_commit(mcp_server):
         # Ingestion's own shape (_forward_apply/_reverse_apply): the type
-        # AND a string :ident. The :ident is load-bearing -- an index
-        # backfill renames an :ident-less entity into UUID space, where the
+        # and a string :ident. Without it, an index backfill renames the
+        # entity into UUID space, where the
         # gate's `:commit/` range seek cannot see it.
         result = mcp_server.handle_minigraf_transact(
             '[[:commit/abc123 :entity-type :type/commit] '
@@ -25037,9 +25037,8 @@ class TestCorrectionSweepApply:
         multiple children of one module's :contains facts into a single
         _transact/_retract call.
 
-        _re_date_structural_facts does split its triples one call per triple
-        (#233), but at this call site that split is defensive rather than
-        load-bearing: a child's own candidate-triples list carries exactly
+        _re_date_structural_facts makes one call per triple (#233). This caller
+        does not rely on that split: a child's own candidate-triples list carries exactly
         its own containment edge, and module_candidate_triples carries none,
         so _re_date_structural_facts is only ever handed 0 or 1 :contains
         triple per call here regardless of the split. The constraint the
@@ -25545,8 +25544,9 @@ class TestParseStreamRatio:
 
 
 class TestReDateStructuralFactsKeepsEverySiblingEdge:
-    """#284 item 6 / minigraf#287: the per-triple split in
-    _re_date_structural_facts is load-bearing and was UNGUARDED.
+    """#284 item 6 / minigraf#287: _re_date_structural_facts must write
+    one triple at a time to keep sibling edges from collapsing. No test
+    previously checked this.
 
     minigraf#287 is still OPEN and reproduces identically on 1.2.3 and 2.0.0:
     facts sharing (entity, attribute, valid_from) in ONE transact collapse to
@@ -26250,7 +26250,7 @@ class TestStageAInterleave:
 
     @pytest.mark.asyncio
     async def test_both_frontiers_advance_and_meet(self, tmp_path, monkeypatch):
-        """The load-bearing property: a real run must leave frontier-low and
+        """A real run must leave frontier-low and
         frontier-high adjacent, covering every position exactly once."""
         import mcp_server, frontier_registry
         from minigraf import MiniGrafDb
@@ -27151,9 +27151,9 @@ class TestMultiStreamParityWithForwardOnly:
     # join, so _BOOKKEEPING_PREFIXES -- which matches an ident string --
     # cannot filter it out; see the rationale at
     # TestStageBRepairsLifecycleFacts._BOOKKEEPING_ENTITY_TYPES. The two
-    # tuples are independent copies, each load-bearing only for its own
-    # class. Measured on THIS copy: emptying it reddens all 3 of this class's
-    # tests on (:type/ingest-interval, :type/ingestion) rows.
+    # classes keep separate copies of the tuple. Emptying one affects
+    # only its own class's tests. Emptying this copy made all three tests
+    # in this class fail on (:type/ingest-interval, :type/ingestion) rows.
     _BOOKKEEPING_ENTITY_TYPES = (
         ":type/ingestion", ":type/ingest-interval", ":type/completed-region",
         ":type/lineage-marker",
@@ -28151,8 +28151,8 @@ class TestStagingAndShutdown:
         """A linear auth.py history where the newest third also carries a
         function that does NOT exist earlier.
 
-        That last part is load-bearing (#222 phase 2d review, findings B1 and
-        (t)). This fixture originally wrote the identical `def login()` body
+        The extra function is necessary (#222 phase 2d review, findings B1
+        and (t)). This fixture originally wrote the identical `def login()` body
         in every commit, so every commit parsed to the identical entity set
         and NO entity was ever exclusive to the region the reverse stream
         claims -- which is precisely why
@@ -28700,7 +28700,7 @@ class TestResumeWithInvertedAuthorDatesAndDeps:
     BELOW a durable close.
 
     What does diverge, sharply, is the state run 3 resumes FROM, so that is
-    what the two load-bearing tests assert on -- captured by wrapping
+    what the two resume-state tests check. They capture it by wrapping
     _load_ingestion_preload_state during the real run, never by calling the
     preload directly with hand-built arguments (which is what
     TestPreloadKnownEntitiesCloseSide already does, and which cannot show that
@@ -29040,10 +29040,9 @@ class TestResumeWithInvertedAuthorDatesAndDeps:
 
         The sibling edge dep_src.py -> doomed.py is asserted here too, as a
         NEGATIVE control: its source is live at W, so it survives in both
-        versions. It is the reason
-        test_resumed_run_preserves_the_standing_dep_edge_valid_from has no
-        power, and pinning it here keeps the fixture honest about which of the
-        two edges is load-bearing."""
+        versions. That is why test_resumed_run_preserves_the_standing_dep_edge_valid_from
+        cannot detect this bug. Checking the sibling edge here confirms that
+        only doomed.py -> base.py can expose the bug."""
         import mcp_server
         repo = _inverted_author_date_repo_with_deps(tmp_path / "repo")
         graph = str(repo / "memory.graph")
@@ -30528,9 +30527,9 @@ class TestIngestTraceWiring:
     async def test_real_ingestion_writes_one_record_per_applied_commit(
         self, git_repo, tmp_path, monkeypatch
     ):
-        """The load-bearing test: a real _run_ingestion over a real repo emits a
-        record per commit whose write half ran, with a tag from the claimer and
-        a positive apply_s.
+        """Run _run_ingestion on a real repo and check that it emits one record
+        per commit whose write phase ran, with a tag from the claimer and a
+        positive apply_s.
 
         git_repo has exactly 2 commits (auth.py's `def login`, models.py's
         `class User`), so the record count and the pos set are both exact.
@@ -32186,7 +32185,8 @@ class TestStageBYieldsTheLock:
         Cheap enough to run at _SWEEP_YIELD_COMMITS=1 (no subprocess spawns),
         so every single commit boundary is checked rather than one in 25.
 
-        The `sweep_over` bracket is load-bearing, not tidiness. `phase` stays
+        The test needs the `sweep_over` bracket to distinguish these leases.
+        `phase` stays
         "sweeping" until the very end of the run, so the leases taken AFTER
         Stage B (the lineage fold, _ingest_tags, the final checkpoint) are
         also seen by a phase-only filter -- and they carry the sweep's FINAL
