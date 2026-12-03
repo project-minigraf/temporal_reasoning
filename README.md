@@ -197,14 +197,14 @@ both together when starting a graph over.
 
 ## Per-Turn Auto-Memory
 
-When running under Claude Code with the hook configuration in `hooks/claude-code.json`, the system automatically injects relevant memory context before each turn and extracts durable facts after each turn — without the agent explicitly calling any tool.
+With the hooks in `hooks/claude-code.json` enabled, Claude Code loads matching memory before each turn and tries to save new facts after it. The agent does not have to call the memory tools.
 
 ### Prepare phase (before the turn)
 
 `prepare_hook.py` fires on the `UserPromptSubmit` event. It:
 
 1. Tokenizes the user's message, dropping stop words and single-character tokens (a reply of just "A" or "yes, and 2" matches nothing).
-2. Runs a BM25 full-text query against the fact index (`<graph_path>.fts.sqlite3`), restricted to **memory facts** — `:decision/`, `:preference/`, `:constraint/`, `:dependency/` entities. Ingested code-graph rows (functions, commits, lineage bookkeeping) are never injected: they matched prompts on common words and were almost all noise (#354). Reach code structure through `minigraf_query`; a build/fix-shaped prompt in an ingested repo also gets a one-line nudge toward it. Historical facts are included, labeled with their validity window.
+2. Runs a BM25 full-text query against the fact index (`<graph_path>.fts.sqlite3`), restricted to **memory facts** — `:decision/`, `:preference/`, `:constraint/`, `:dependency/` entities. The hook excludes ingested functions, commits, and lineage records because common words matched too many of them (#354). Use `minigraf_query` to explore code structure. For an ingested repository, the hook suggests this tool when the prompt asks to build or fix code. Historical facts are included, labeled with their validity window.
 3. Scans up to `MINIGRAF_PREPARE_SCAN_LIMIT` rows (default 50) and collapses them into one line per entity, at most `MINIGRAF_PREPARE_MAX_ENTITIES` (default 8), best match first.
 4. Returns the results as `hookSpecificOutput.additionalContext` (with `hookEventName: "UserPromptSubmit"`), which Claude Code adds to the agent's context for that turn. The nesting is required: a top-level `additionalContext` is silently ignored, which is how this hook's output went unused until #344.
 
@@ -214,7 +214,7 @@ When running under Claude Code with the hook configuration in `hooks/claude-code
 
 | Strategy | Behaviour |
 |----------|-----------|
-| `heuristic` (default) | Regex patterns detect decision-signal phrases ("we'll use X", "decided to use X", "always use X", "depends on X", …) and transact the matched tokens as `:decision/`, `:preference/`, `:constraint/`, or `:dependency/` entities. |
+| `heuristic` (default) | Looks for phrases such as "we'll use X", "decided to use X", "always use X", and "depends on X", and writes the matches as `:decision/`, `:preference/`, `:constraint/`, or `:dependency/` entities. |
 | `llm` | Sends the exchange to a lightweight Claude model (`claude-haiku-4-5-20251001` by default) with a structured prompt. The model returns a Datalog `transact` expression; an optional `; valid-at: YYYY-MM-DD` comment sets the fact's valid time. Falls back to the `agent` strategy on error. |
 | `agent` | Uses MCP sampling to ask the connected agent itself for a memory block in the same Datalog format. |
 
