@@ -228,7 +228,7 @@ and may not be substituted for `W` after the fact.
 (`Σ ckpt_d_seconds / Σ ckpt_d_count`) must grow **≥ 2.0x** from the first third
 to the last, with **≥ 5 checkpoints in each** to be evaluable.
 
-This is a positive control, and it is load-bearing rather than decorative.
+This positive control checks that the method can detect a known cost.
 Checkpoint cost is documented as O(graph size), so a method that cannot detect
 growth *there* cannot be trusted when it reports flatness anywhere else — it has
 failed open. A clean-looking result from a broken measurement is this project's

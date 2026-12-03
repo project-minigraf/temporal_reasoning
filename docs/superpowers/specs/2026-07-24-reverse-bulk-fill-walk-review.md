@@ -466,7 +466,7 @@ mechanism behind candidate finding #2, which is **confirmed**.
 
 - **#1, as diagnosed.** The claim that `_lineage_is_provisional` being 2b's only
   gate means "2b will never correct `:introduced-by` again once 2c confirms" is
-  true but is not the load-bearing defect, and the conclusion "not reachable
+  true but does not explain the defect, and the conclusion "not reachable
   purely within 2b" is **wrong**. 2b alone produces both `:modified-in` earlier
   than `:introduced-by` and `:modified-in` equal to `:introduced-by` (repro
   above), because the real gap is the missing monotonicity check in

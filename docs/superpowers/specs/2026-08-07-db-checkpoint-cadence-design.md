@@ -243,8 +243,7 @@ of a lock.
 ### Crash and shutdown semantics
 
 Recoverability does not change: the WAL already guarantees it, verified against
-`os._exit(9)`. Only compaction timing changes. Two things become load-bearing
-as a result.
+`os._exit(9)`. Only compaction timing changes. The new timing adds two requirements.
 
 **The final checkpoint must run on every terminal path.** Today
 `mcp_server.py:10184` sits inside `if completed_all:`, so an interrupted or

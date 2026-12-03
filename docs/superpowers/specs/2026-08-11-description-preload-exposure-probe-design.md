@@ -146,7 +146,7 @@ Six queries, one per entity type `_preload_known_entities` loads (`module`,
         [?e :db/valid-to ?vt]]
 ```
 
-**Clause order is load-bearing.** `[?e :description ?desc]` MUST be the EAV
+**Keep the clauses in this order.** `[?e :description ?desc]` MUST be the EAV
 clause immediately preceding the two pseudo-attributes: they bind to whichever
 EAV clause on `?e` most recently precedes them, so putting `[?e :ident ?ident]`
 between them would bind `?vf`/`?vt` to the `:ident` fact's window instead —

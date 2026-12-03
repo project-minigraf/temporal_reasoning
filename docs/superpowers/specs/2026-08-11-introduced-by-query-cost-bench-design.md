@@ -78,7 +78,7 @@ carries ambiguity detection and a rate-capped warning on top of
 `_entity_introduced_by_values_query`, and the fix will replace the wrapper, so
 the wrapper is what the cost model needs.
 
-**The control is load-bearing, not padding.** Its answer is already known from
+**Use the control to check that the benchmark reproduces the known result.** Its answer is already known from
 `bench_lineage_query_cost.py`. If this bench does not reproduce flat
 0.046-0.053 ms/call for it, the methodology is broken and the other two numbers
 must be discarded rather than believed.

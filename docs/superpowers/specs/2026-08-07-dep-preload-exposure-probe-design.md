@@ -313,7 +313,7 @@ await loop.run_in_executor(poll_executor, mcp_server.handle_minigraf_query, _STA
 await asyncio.sleep(max(poll_interval, duty_factor * (status_d + query_d)))
 ```
 
-Both halves are load-bearing. Moving the query off the event loop alone is
+Run the query off the event loop and adapt the polling interval. Moving the query off the event loop alone is
 insufficient: `handle_minigraf_query` acquires `_db_native_lock`
 (`mcp_server.py:3280`), so a growing count-scan would still serialize against
 every ingestion write even from another thread. The adaptive interval is what

@@ -256,7 +256,7 @@ Note what path 3 does **not** fix: 2b must never clobber an authoritative
 `:introduced-by` (`mcp_server.py:5254-5256`, "never clobber a fact Stream 1 has
 already confirmed"), so when this case fires, the entity's *introduction* is
 still wrong — only the contradictory edge is suppressed. Preventing the wrong
-lineage is 2c's gap-closed precondition, which stays load-bearing. The two fixes
+lineage still requires 2c's precondition that the gap be closed. The two fixes
 are complementary, not alternatives.
 
 #### 2.3 Clear the superseded candidate-diff record at move time

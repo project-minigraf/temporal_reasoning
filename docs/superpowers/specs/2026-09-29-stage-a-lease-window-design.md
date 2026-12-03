@@ -58,8 +58,8 @@ run-long window, it caught 3 auto-checkpoints in 3940 writes.
 2. **Restructure Stage A into an outer window loop, as Stage B does.** This
    re-indents the whole ~200-line dispatch body. Its `continue` (extraction
    failure) and `break` (shutdown) would then have to be re-expressed across
-   two loop levels, a much larger diff through the code with the most
-   load-bearing comments in the file. Rejected.
+   two loop levels. That would make the diff much larger and touch the dispatch
+   code and its comments. Rejected.
 3. **Hold one lease for all of Stage A.** This is the issue's original
    proposal, rejected in its own correction comment: it silently discards
    every auto-memory write for the length of Stage A.

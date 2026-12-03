@@ -164,8 +164,7 @@ same status as phase 1's own `:type/ingest-interval`. `minigraf_audit`
 (mcp_server.py:3711) only iterates `MINIGRAF_SCHEMA`'s known entity types
 when looking for violations to retract (`for entity_type in
 MINIGRAF_SCHEMA`, mcp_server.py:3728) — it never scans for or touches
-entities of a type it doesn't know about. This is a load-bearing property
-this design relies on, not an incidental detail: it is what keeps these
+entities of a type it doesn't know about. The design relies on this to keep these
 scratch/tracking entities safe from ever being silently swept by a routine
 audit run. Neither type needs `:description`/`:ident` or any other
 schema-required attribute for the same reason — they are outside the

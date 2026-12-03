@@ -139,7 +139,7 @@ All three of the current path's semantics are preserved exactly:
   one `(e, a, v)` are distinct dedup rows, so the lookup returns a list, not a
   single rowid.
 
-**FTS-first ordering is load-bearing.** A failure between the two deletes leaves
+**Delete the FTS row first.** A failure between the two deletes leaves
 an orphan *dedup* row: harmless, invisible to queries, and cleared by the next
 delete of that triple. Deleting dedup first would instead leave an orphan *fts*
 row — permanently stale in query results, and holding a rowid that a later
