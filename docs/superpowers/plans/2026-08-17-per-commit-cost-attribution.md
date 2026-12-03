@@ -567,7 +567,7 @@ class TestIngestTraceWiring:
     async def test_real_ingestion_writes_one_record_per_applied_commit(
         self, git_repo, tmp_path, monkeypatch
     ):
-        """The load-bearing test: a real _run_ingestion over a real repo emits a
+        """Run _run_ingestion on a real repo and check that it emits a
         record per commit whose write half ran, with a tag from the claimer and
         a positive apply_s.
 
@@ -947,7 +947,7 @@ Refs #260"
 
 1. **A zero-variance group makes `a` and `b` unidentifiable.** If every record in a group has the same `W`, `sxx == 0` and OLS divides by zero. `fit_line` must return `None`, not a number. This is exactly the decorrelation precondition the spec relies on.
 2. **An OLS intercept can be negative,** which makes `a_last/a_first` meaningless (a ratio across zero flips sign). `growth_ratio` must return `None` when the denominator is `<= 0`, and `verdict` must read a `None` ratio as INCONCLUSIVE rather than silently dropping it.
-3. **`verdict`'s "either ≥ 2.0x" is a disjunction.** A test where *both* `a` and `b` grow leaves only one disjunct load-bearing — the other could be deleted and the test would still pass. Each disjunct needs its own test with the other held flat.
+3. **`verdict`'s "either ≥ 2.0x" is a disjunction.** A test where *both* `a` and `b` grow does not check either branch on its own: deleting one still leaves the other to make the test pass. Each disjunct needs its own test with the other held flat.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1033,8 +1033,8 @@ class TestVerdict:
         assert v == "CONFOUNDED"
 
     def test_growing_intercept_alone_is_real(self):
-        """a grows, b flat: fixed per-commit cost rising with graph size. This
-        disjunct must be load-bearing on its own."""
+        """a grows, b stays flat: fixed per-commit cost rises with graph size.
+        That alone must produce the REAL verdict."""
         v, why = trace_fit.verdict(2.4, 1.05)
         assert v == "REAL"
         assert "a" in why

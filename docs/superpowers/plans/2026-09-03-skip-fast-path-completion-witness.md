@@ -764,7 +764,7 @@ def _skip_claim(
 Run: `.venv/bin/python -m pytest tests/test_mcp_server.py::TestSkipClaim -v`
 Expected: 5 passed
 
-- [ ] **Step 5: Ablation — prove the forward clause is load-bearing**
+- [ ] **Step 5: Ablation: removing the forward clause must fail the forward-claim test**
 
 Temporarily delete `_skip_claim`'s `if tag != "rev": return False` guard.
 

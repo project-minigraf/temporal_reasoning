@@ -241,8 +241,7 @@ class TestFrontierLowRetentionCheck:
         with mcp_server.db_lease() as db:
             hashes = self._commit_hashes(db)
 
-        # POSITIVE CONTROL, and it is load-bearing -- assert it BEFORE the
-        # real assertion. This test is vacuous unless the grafted commit
+        # Check this positive control before the main assertion. This test is vacuous unless the grafted commit
         # actually lands strictly inside frontier-low's retained span: a
         # graft that lands at the TIP is walked normally by any code, fixed
         # or not, so `grafted in hashes` would pass without the fix and the
@@ -502,8 +501,7 @@ In `MINIGRAF_SCHEMA["ingestion"]["optional"]`, add `":branch": str` and extend t
         # attribute outside its allowed set, querying the live graph directly,
         # so dropping this line makes an audit run silently delete the very
         # stamp that protects the graph from being read under the wrong ident
-        # rule. :branch (#222 phase 5) is load-bearing for the same reason --
-        # it is the discriminator that tells a force-push orphan apart from a
+        # rule. :branch (#222 phase 5) distinguishes a force-push orphan from a
         # second branch ingested into the same graph, and an audit that
         # retracted it would make every orphan count uninterpretable.
         "optional": {":hash": str, ":alias": str, ":last-run-at": str, ":last-commit": str,
@@ -516,8 +514,8 @@ In `MINIGRAF_SCHEMA["ingestion"]["optional"]`, add `":branch": str` and extend t
 Immediately after the `_graph_format_version_stamp_if_new` call (~`:13210`), inside the same lease:
 
 ```python
-            # #222 phase 5 item B. AFTER the format stamp, never before --
-            # defensive, not load-bearing: _graph_has_ingestion_state's
+            # #222 phase 5 item B. AFTER the format stamp, never before.
+            # The order is a precaution: _graph_has_ingestion_state's
             # disjunction is exactly three reads (_watermark_query and
             # _frontier_read_bounds on each fixed frontier), so this fact is
             # invisible to it and the stamp fires correctly either way.
@@ -1604,7 +1602,7 @@ Read `_forward_apply` end to end. List every block guarded by `if not lifecycle_
 
 - [ ] **Step 2: Decide, and be willing to decline**
 
-Extract ONLY along seams that are already `lifecycle_only`-guarded and that have no cross-block state. If the extraction cannot be done without moving mutable `_ForwardWalkState` handling across a new function boundary, **STOP**: file an issue titled "refactor: decompose `_forward_apply`" describing the seams you found, and close this task as deferred. That is a legitimate outcome — this function carries two load-bearing invariants, `_forward_apply` mutates twelve cross-position preload dicts in place, and #253 records a previous lifecycle-adjacent change that segfaulted the suite.
+Extract ONLY along seams that are already `lifecycle_only`-guarded and that have no cross-block state. If the extraction cannot be done without moving mutable `_ForwardWalkState` handling across a new function boundary, **STOP**: file an issue titled "refactor: decompose `_forward_apply`" describing the seams you found, and close this task as deferred. Deferring is reasonable here. The function relies on two invariants and mutates twelve cross-position preload dicts in place. A previous lifecycle-adjacent change segfaulted the suite (#253).
 
 - [ ] **Step 3: If extracting, one helper at a time**
 
