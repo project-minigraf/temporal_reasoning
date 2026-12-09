@@ -25088,6 +25088,7 @@ class TestCorrectionSweepApply:
         _subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True, capture_output=True)
         bodies = "\n\n".join(f"def f{i}():\n    return 0" for i in range(8))
         (repo / "wide.py").write_text(bodies + "\n")
+        (repo / "other.py").write_text(bodies + "\n")
         _subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
         _subprocess.run(["git", "commit", "-m", "c0"], cwd=repo, check=True, capture_output=True)
         linearization = frontier_registry.build_linearization(str(repo))
@@ -25111,12 +25112,74 @@ class TestCorrectionSweepApply:
             mcp_server._retract = real_retract
 
         marker_retracts = [f for f in retracts if ":type/lineage-marker" in f]
+        structural_retracts = [f for f in retracts if ":file " in f or ":contains " in f]
+        # Eight rounds carry one sibling edge per parent. The distinct
+        # attributes in the first round spill into a second 64-fact write.
+        assert len(structural_retracts) == 9
         assert len(marker_retracts) == 1, (
             f"one retract for every marker at this commit; got {len(marker_retracts)}"
         )
-        for i in range(8):
-            ident = mcp_server._code_ident("function", "wide.py", f"f{i}")
-            assert mcp_server._lineage_is_provisional(real_db, ident) is False
+        for file_name in ("wide.py", "other.py"):
+            module = mcp_server._code_ident("module", file_name)
+            children = set(mcp_server._point_query_values(real_db, module, ":contains"))
+            expected = {mcp_server._code_ident("function", file_name, f"f{i}") for i in range(8)}
+            assert children == expected
+            assert all(not mcp_server._lineage_is_provisional(real_db, child) for child in children)
+
+    def test_many_independent_files_bound_each_sweep_write(self, real_db):
+        import mcp_server as m
+
+        commit = "123456789abc"
+        ts = "2020-01-01T00:00:00Z"
+        files = []
+        for i in range(65):
+            path = f"module_{i}.py"
+            triples = m._precompute_file_triples(path, {}, f":commit/{commit}", {})
+            files.append(("A", path, {}, triples, ""))
+        modules = [row[3]["module_ident"] for row in files]
+        m._entity_introduced_by_set_provisional_batch(real_db, modules, f":commit/{commit}", ts)
+        with execute_spy() as calls:
+            assert m._correction_sweep_apply(real_db, commit, ts, files) == 0
+        writes = [q for q in calls if q.startswith(("(transact ", "(retract "))]
+        assert max(len(m._parse_facts_block(q)) for q in writes) <= 64
+        assert all(m._entity_ident_is_live(real_db, ident) for ident in modules)
+        assert not any(m._lineage_is_provisional(real_db, ident) for ident in modules)
+
+    def test_interrupted_re_date_retries_before_confirming_colliding_paths(self, real_db, monkeypatch):
+        import mcp_server as m
+
+        commit = "123456789abc"
+        ts = "2020-01-01T00:00:00Z"
+        extracted = {"functions": ["first", "second"]}
+        files = []
+        for path in ("pkg/a.py", "pkg-a.py"):
+            triples = m._precompute_file_triples(path, extracted, f":commit/{commit}", {})
+            files.append(("A", path, extracted, triples, ""))
+        first, second = (row[3] for row in files)
+        module = first["module_ident"]
+        assert module == second["module_ident"]
+        children = [ident for ident, _, _ in first["function_entries"]]
+        idents = [module, *children]
+        m._entity_introduced_by_set_provisional_batch(real_db, idents, f":commit/{commit}", ts)
+
+        transact = m._transact
+        def fail_on_second_edge(db, facts, *args, **kwargs):
+            if f"[{module} :contains {children[1]}]" in facts:
+                raise RuntimeError("interrupted re-date")
+            return transact(db, facts, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(m, "_transact", fail_on_second_edge)
+            with pytest.raises(RuntimeError, match="interrupted re-date"):
+                m._correction_sweep_apply(real_db, commit, ts, files)
+        assert all(m._lineage_is_provisional(real_db, ident) for ident in idents)
+        assert m._correction_sweep_through_query(real_db) is None
+
+        assert m._correction_sweep_apply(real_db, commit, ts, files) == 0
+        assert m._correction_sweep_through_query(real_db) == commit
+        assert not any(m._lineage_is_provisional(real_db, ident) for ident in idents)
+        assert set(m._point_query_values(real_db, module, ":contains")) == set(children)
+        assert m._point_query_values(real_db, module, ":path") == ["pkg/a.py"]
 
     def _pos_map(self, repo):
         import mcp_server, frontier_registry

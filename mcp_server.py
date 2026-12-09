@@ -9154,6 +9154,11 @@ def _entity_introduced_by_set_provisional(
     )
 
 
+# MiniGraf 2.0.2 has 16-bit pending fact slots and checkpoints after 1,000
+# WAL entries. Cap each grouped sweep entry at 64 facts (64,000 per 1,000).
+_SWEEP_WRITE_FACTS = 64
+
+
 def _re_date_structural_facts(
     db: Any,
     structural_triples: List[str],
@@ -9179,28 +9184,28 @@ def _re_date_structural_facts(
     this is a straight re-assert at the earlier timestamp.
 
     MiniGraf 2.x can collapse values sharing an (entity, attribute) pair
-    within a single write (#287). Split at a repeated pair. A child's own
-    structural facts and its parent :contains edges normally have distinct
-    pairs and can share one retract and one transact. Each call adds a WAL
-    entry and can trigger a graph-sized automatic checkpoint (#400).
+    within a single write (#287). Put the nth occurrence of each pair in
+    the nth batch. This preserves the order of edits to each pair while
+    allowing different parents' containment edges to share a WAL entry.
     """
     batches: List[List[str]] = []
-    pairs = set()
+    occurrences: Dict[Tuple[str, str], int] = {}
     for triple in structural_triples:
         match = _FACTS_TRIPLE_PATTERN.fullmatch(triple)
         if match is None or not match.group(1).startswith(":"):
             batches = [[t] for t in structural_triples]
             break
         pair = match.group(1, 2)
-        if not batches or pair in pairs:
+        batch_index = occurrences.get(pair, 0)
+        if batch_index == len(batches):
             batches.append([])
-            pairs.clear()
-        batches[-1].append(triple)
-        pairs.add(pair)
+        batches[batch_index].append(triple)
+        occurrences[pair] = batch_index + 1
     for batch in batches:
-        facts = "[" + " ".join(batch) + "]"
-        _retract(db, facts, index_con=index_con)
-        _transact(db, facts, new_ts_iso, index_con=index_con)
+        for start in range(0, len(batch), _SWEEP_WRITE_FACTS):
+            facts = "[" + " ".join(batch[start:start + _SWEEP_WRITE_FACTS]) + "]"
+            _retract(db, facts, index_con=index_con)
+            _transact(db, facts, new_ts_iso, index_con=index_con)
 
 
 def _forward_reconcile_provisional(
@@ -14776,6 +14781,19 @@ def _correction_sweep_apply(
     """
     commit_ident = f":commit/{commit_hash[:12]}"
     skipped_events = 0
+    pending: Dict[str, List[str]] = {}
+
+    def confirm_pending() -> None:
+        if pending:
+            structural = [triple for triples in pending.values() for triple in triples]
+            _re_date_structural_facts(db, structural, commit_ts_iso, index_con=index_con)
+            # A failed re-date leaves the markers intact. A retry selects
+            # case 1 again even if some of the structural writes landed.
+            idents = list(pending)
+            markers_per_write = _SWEEP_WRITE_FACTS // 3  # three facts per complete marker
+            for start in range(0, len(idents), markers_per_write):
+                _lineage_confirm_batch(db, idents[start:start + markers_per_write], index_con=index_con)
+            pending.clear()
 
     for status, _file_path, _extracted, precomputed, _old_path in file_results:
         if status not in ("A", "M"):
@@ -14800,11 +14818,6 @@ def _correction_sweep_apply(
         # were being read out of it.
         candidate_triples_by_ident = _forward_structural_triples_by_ident(precomputed)
 
-        # #233: _lineage_confirm was one retract per confirmed entity here,
-        # and retracts cost ~13ms against a transact's ~1ms. Collected per
-        # file and flushed once at the bottom of this same iteration, so a
-        # file's confirms are one call.
-        to_confirm: List[str] = []
         # Deduplicated: a file declaring one name twice within one category
         # -- a module-level constant reassigned, a function redefined, a
         # `self.` attribute reassigned in __init__ -- used to repeat an ident
@@ -14818,6 +14831,10 @@ def _correction_sweep_apply(
         # _CORRECTION_SWEEP_LOG_CAP first -- vary between process runs;
         # dict.fromkeys preserves first-seen order deterministically.
         for ident in dict.fromkeys(candidate_idents):
+            # Two paths can normalize to the same ident. The second visit
+            # must see the first one's confirmation before classifying it.
+            if ident in pending:
+                confirm_pending()
             introduced_by_values = set(_entity_introduced_by_values_query(db, ident))
 
             # #235 repair: collapse a corrupted multi-valued entity BEFORE the
@@ -14891,14 +14908,12 @@ def _correction_sweep_apply(
                     # Case 1: the provisional guess matches this commit --
                     # confirm. The :introduced-by fact itself is untouched,
                     # since its value was already correct.
-                    _re_date_structural_facts(
-                        db,
-                        [t for t in candidate_triples_by_ident[ident]
-                         if ":introduced-by" not in t],
-                        commit_ts_iso,
-                        index_con=index_con,
-                    )
-                    to_confirm.append(ident)
+                    pending[ident] = [t for t in candidate_triples_by_ident[ident]
+                                      if ":introduced-by" not in t]
+                    # Bound staging memory on large commits while allowing
+                    # edits from different files to share writes.
+                    if len(pending) >= 128:
+                        confirm_pending()
                 else:
                     # Case 2: guess points elsewhere, or an ambiguous
                     # (zero/2+) value count -- fail safe, leave untouched.
@@ -14937,7 +14952,7 @@ def _correction_sweep_apply(
                             file=sys.stderr,
                         )
 
-        _lineage_confirm_batch(db, to_confirm, index_con=index_con)
+    confirm_pending()
 
     if update_watermark:
         _correction_sweep_through_update(db, commit_hash, commit_ts_iso, index_con=index_con)
