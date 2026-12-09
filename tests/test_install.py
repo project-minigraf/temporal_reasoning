@@ -177,6 +177,61 @@ class TestSetupMcpJson:
         env = config["mcpServers"]["temporal-reasoning"]["env"]
         assert env["MINIGRAF_INDEX_PATH"] == f"{env['MINIGRAF_GRAPH_PATH']}.fts.sqlite3"
 
+    def test_upgrade_preserves_custom_settings_and_reports_changed_keys(self, tmp_path, capsys):
+        path = tmp_path / ".mcp.json"
+        env = {
+            "MINIGRAF_GRAPH_PATH": "../private.graph",
+            "MINIGRAF_INDEX_PATH": "../indexes/custom.sqlite3",
+            "MINIGRAF_NO_AUTO_INGEST": "1",
+            "MINIGRAF_GIT_BRANCH": "origin/4.0",
+            "CUSTOM_TOKEN": "private-value",
+        }
+        server = {"type": "stdio", "command": "python", "args": ["old.py"], "env": env}
+        config = {"mcpServers": {"temporal-reasoning": server, "other": {"command": "other"}}}
+        path.write_text(json.dumps(config))
+
+        assert install.setup_mcp_json(str(tmp_path))
+        server.update(command="uvx", args=["temporal-reasoning[git-ingestion]"])
+        assert json.loads(path.read_text()) == config
+        output = capsys.readouterr().out
+        assert "command" in output and "args" in output
+        assert "private-value" not in output
+
+        # A repeat installation should also preserve the user's JSON formatting.
+        formatted = json.dumps(config, indent=4)
+        path.write_text(formatted)
+        assert install.setup_mcp_json(str(tmp_path))
+        assert path.read_text() == formatted
+
+    @pytest.mark.parametrize("existing_key, existing_value, added_key", [
+        ("MINIGRAF_GRAPH_PATH", "../private.graph", "MINIGRAF_INDEX_PATH"),
+        ("MINIGRAF_INDEX_PATH", "../custom.sqlite3", "MINIGRAF_GRAPH_PATH"),
+    ])
+    def test_adds_only_the_missing_path(self, tmp_path, capsys, existing_key, existing_value, added_key):
+        path = tmp_path / ".mcp.json"
+        server = {"env": {existing_key: existing_value}}
+        path.write_text(json.dumps({"mcpServers": {"temporal-reasoning": server}}))
+
+        assert install.setup_mcp_json(str(tmp_path))
+        env = json.loads(path.read_text())["mcpServers"]["temporal-reasoning"]["env"]
+        assert env[existing_key] == existing_value
+        graph = env["MINIGRAF_GRAPH_PATH"]
+        if added_key == "MINIGRAF_INDEX_PATH":
+            assert env[added_key] == f"{graph}.fts.sqlite3"
+        else:
+            assert graph == str(tmp_path / "memory.graph")
+        assert f"env.{added_key}" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("contents", [
+        "{", "[]", '{"mcpServers": []}', '{"mcpServers": {"temporal-reasoning": null}}',
+        '{"mcpServers": {"temporal-reasoning": {"env": ["CUSTOM=value"]}}}',
+    ])
+    def test_leaves_unmergeable_configuration_intact(self, tmp_path, contents):
+        path = tmp_path / ".mcp.json"
+        path.write_text(contents)
+        assert install.setup_mcp_json(str(tmp_path)) is False
+        assert path.read_text() == contents
+
 
 class TestBuildPluginStub:
     def test_stub_mcp_json_uses_git_ingestion_extra(self, tmp_path, monkeypatch):

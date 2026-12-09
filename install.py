@@ -482,8 +482,8 @@ def setup_mcp_json(target_dir: str) -> bool:
 
     - Creates the file if absent.
     - Merges into existing content if present (other servers are preserved).
-    - Always updates MINIGRAF_GRAPH_PATH and MINIGRAF_INDEX_PATH to reflect
-      the target project path.
+    - Preserves the server environment. Missing graph and index paths default
+      to the target project's memory.graph and the configured graph's sidecar.
     - Uses `uvx temporal-reasoning[git-ingestion]` so the published PyPI
       package is invoked directly — no local venv path baked in. `[git-ingestion]`
       is required so uvx's ephemeral venv actually has the tree-sitter
@@ -503,27 +503,51 @@ def setup_mcp_json(target_dir: str) -> bool:
     import json
 
     mcp_json_path = os.path.join(target_dir, ".mcp.json")
-    graph_path = os.path.join(target_dir, "memory.graph")
-    index_path = f"{graph_path}.fts.sqlite3"
+    try:
+        with open(mcp_json_path) as f:
+            existing = json.load(f)
+        verb = "Updated"
+    except FileNotFoundError:
+        existing = {}
+        verb = "Created"
+    except (ValueError, OSError) as exc:
+        print(f"✗ Could not read {mcp_json_path}: {exc}")
+        return False
 
-    existing: dict = {}
-    file_existed = os.path.exists(mcp_json_path)
-    if file_existed:
-        try:
-            with open(mcp_json_path) as f:
-                existing = json.load(f)
-        except (json.JSONDecodeError, IOError):
-            existing = {}
+    def object_field(parent, key):
+        value = parent.setdefault(key, {})
+        if not isinstance(value, dict):
+            raise ValueError(f"{key} must be a JSON object")
+        return value
 
-    existing.setdefault("mcpServers", {})["temporal-reasoning"] = {
+    try:
+        if not isinstance(existing, dict):
+            raise ValueError("expected a JSON object")
+        servers = object_field(existing, "mcpServers")
+        server = object_field(servers, "temporal-reasoning")
+        env = object_field(server, "env")
+    except ValueError as exc:
+        print(f"✗ Could not configure {mcp_json_path}: {exc}")
+        return False
+
+    invocation = {
         "type": "stdio",
         "command": "uvx",
         "args": ["temporal-reasoning[git-ingestion]"],
-        "env": {
-            "MINIGRAF_GRAPH_PATH": graph_path,
-            "MINIGRAF_INDEX_PATH": index_path,
-        },
     }
+    changed = [key for key, value in invocation.items() if server.get(key) != value]
+    server.update(invocation)
+
+    graph_path = env.get("MINIGRAF_GRAPH_PATH", os.path.join(target_dir, "memory.graph"))
+    for key, default in (("MINIGRAF_GRAPH_PATH", graph_path),
+                         ("MINIGRAF_INDEX_PATH", f"{graph_path}.fts.sqlite3")):
+        if key not in env:
+            env[key] = default
+            changed.append(f"env.{key}")
+
+    if not changed:
+        print(f"✓ {mcp_json_path} is up to date")
+        return True
 
     try:
         with open(mcp_json_path, "w") as f:
@@ -533,11 +557,8 @@ def setup_mcp_json(target_dir: str) -> bool:
         print(f"✗ Could not write .mcp.json: {e}")
         return False
 
-    verb = "Updated" if file_existed else "Created"
     print(f"✓ {verb} {mcp_json_path}")
-    print(f"    command = uvx temporal-reasoning[git-ingestion]")
-    print(f"    MINIGRAF_GRAPH_PATH = {graph_path}")
-    print(f"    MINIGRAF_INDEX_PATH = {index_path}")
+    print(f"    temporal-reasoning keys updated: {', '.join(changed)}")
     return True
 
 
