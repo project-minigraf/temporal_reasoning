@@ -2729,18 +2729,13 @@ class TestRetractValidAt:
         assert _q(real_db, '[:find ?d :where [:decision/cache :description ?d]]') == []
 
     def test_window_starts_at_the_live_assertion_not_an_earlier_closed_one(self, real_db):
-        """A fact whose window was closed, then asserted again: only the live
-        assertion's valid-from bounds the new window. The earlier window is
-        still an ASSERTED (bounded) fact, so a read-back without the
-        open-ended valid-to filter binds it too and opens the new window on
-        2026-08-01, merging the gap away. And minigraf's retract removes that
-        earlier window along with the live one (measured), so it must be put
-        back or 2026-08-03 reads empty."""
+        """Each close preserves the other lifetime at its transaction snapshot."""
         import mcp_server
         self._seed(mcp_server, valid_at="2026-08-01")
         assert mcp_server.handle_minigraf_retract(
             '[[:decision/cache :description "use Redis"]]', reason="t",
             valid_at="2026-08-05")["ok"]
+        first_close_tx = real_db.current_tx_count()
         self._seed(mcp_server, valid_at="2026-08-10")
         result = mcp_server.handle_minigraf_retract(
             '[[:decision/cache :description "use Redis"]]', reason="t",
@@ -2749,30 +2744,29 @@ class TestRetractValidAt:
         assert result["ok"] is True, result
         assert result["closed"][0]["valid_from"] == "2026-08-10T00:00:00.000Z"
         desc = ':where [:decision/cache :description ?d]]'
-        assert _q(real_db, '[:find ?d :valid-at "2026-08-03" ' + desc) == [["use Redis"]]
+        assert _q(real_db, f'[:find ?d :as-of {first_close_tx} :valid-at "2026-08-03" ' + desc) == [["use Redis"]]
+        assert _q(real_db, '[:find ?d :valid-at "2026-08-03" ' + desc) == []
         assert _q(real_db, '[:find ?d :valid-at "2026-08-07" ' + desc) == []
         assert _q(real_db, '[:find ?d :valid-at "2026-08-12" ' + desc) == [["use Redis"]]
         assert _q(real_db, '[:find ?d ' + desc) == []
-        # The restored earlier window is graph-only: the index already held it,
-        # and re-indexing would add a second row for it in another spelling.
+        # The index retains both historical windows.
         assert [r[2:] for r in _index_rows(":decision/cache") if r[0] == ":description"] == [
             ("2026-08-01T00:00:00.000Z", "2026-08-05"),
             ("2026-08-10T00:00:00.000Z", "2026-08-20"),
         ]
 
-    def test_window_starts_at_the_earliest_of_two_live_assertions(self, real_db):
-        """The same value asserted twice at different valid-froms is two live
-        facts (#156); retract removes both, so the re-transacted window must
-        start at the earlier one or 2026-08-01..08-10 is lost."""
+    def test_close_uses_the_latest_assertion_window(self, real_db):
         import mcp_server
         self._seed(mcp_server, valid_at="2026-08-01")
+        first_tx = real_db.current_tx_count()
         self._seed(mcp_server, valid_at="2026-08-10")
         result = mcp_server.handle_minigraf_retract(
             '[[:decision/cache :description "use Redis"]]', reason="t",
             valid_at="2026-08-20",
         )
         assert result["ok"] is True, result
-        assert _q(real_db, '[:find ?d :valid-at "2026-08-05" '
+        assert result["closed"][0]["valid_from"] == "2026-08-10T00:00:00.000Z"
+        assert _q(real_db, f'[:find ?d :as-of {first_tx} :valid-at "2026-08-05" '
                            ':where [:decision/cache :description ?d]]') == [["use Redis"]]
 
     def test_valid_at_not_after_valid_from_is_refused(self, real_db):
@@ -14383,62 +14377,17 @@ class TestIngestCloseFactIndex:
         assert rows[0][3] == "2026-01-01T00:00:00.000Z"  # valid_from
         assert rows[0][4] == "2026-02-01T00:00:00.000Z"  # valid_to
 
-    def test_close_routes_both_writes_through_choke_point(self, real_db, monkeypatch):
-        """Structural proof that both halves of _ingest_close call the
-        _retract/_transact choke-point functions -- not just that the
-        resulting index state looks right.
-
-        This matters specifically for the bounded re-transact half: a
-        bounded write (valid_to != None) is now indexed as a historical row.
-        An index-state-only test (like the two above) cannot structurally
-        distinguish "correctly migrated to call _transact" from "still calling
-        raw _db_execute, never migrated at all" for that half if the final
-        state could theoretically arise either way. This test can, because it
-        inspects the calls themselves rather than their downstream effect on
-        the index.
-        """
+    def test_close_writes_one_bounded_assertion(self, real_db):
         import mcp_server
-        # Seed the graph directly (not via _transact/_ingest_transact) so the
-        # retract-loop has a real fact to retract, without itself invoking
-        # either spied choke-point function.
-        real_db.execute(
-            '(transact {:valid-from "2026-01-01T00:00:00.000Z"} '
-            '[[:module/foo :description "the foo module"]])'
-        )
 
-        retract_calls = []
-        transact_calls = []
-        real_retract = mcp_server._retract
-        real_transact = mcp_server._transact
-
-        def spy_retract(db, datalog_facts, **kwargs):
-            retract_calls.append(datalog_facts)
-            return real_retract(db, datalog_facts, **kwargs)
-
-        def spy_transact(db, datalog_facts, valid_from, valid_to=None, **kwargs):
-            transact_calls.append((datalog_facts, valid_from, valid_to))
-            return real_transact(db, datalog_facts, valid_from, valid_to=valid_to, **kwargs)
-
-        monkeypatch.setattr(mcp_server, "_retract", spy_retract)
-        monkeypatch.setattr(mcp_server, "_transact", spy_transact)
-
-        mcp_server._ingest_close(
-            real_db, ['[:module/foo :description "the foo module"]'],
-            "2026-01-01T00:00:00.000Z", "2026-02-01T00:00:00.000Z", "test",
-        )
-
-        assert len(retract_calls) == 1, (
-            "retract-loop must call the _retract choke point once per triple"
-        )
-        assert ':module/foo :description "the foo module"' in retract_calls[0]
-        assert len(transact_calls) == 1, (
-            "bounded re-transact must call the _transact choke point"
-        )
-        _, _, valid_to = transact_calls[0]
-        assert valid_to == "2026-02-01T00:00:00.000Z", (
-            "bounded re-transact must pass valid_to so _transact's own "
-            "indexing guard skips it"
-        )
+        triple = '[:module/foo :description "the foo module"]'
+        start = "2026-01-01T00:00:00.000Z"
+        end = "2026-02-01T00:00:00.000Z"
+        mcp_server._transact(real_db, f"[{triple}]", start)
+        before = real_db.current_tx_count()
+        mcp_server._ingest_close(real_db, [triple], start, end, "test")
+        assert real_db.current_tx_count() == before + 1
+        assert _index_rows(":module/foo") == [(":description", "the foo module", start, end)]
 
     def test_close_produces_a_historical_row_not_a_dropped_one(self, real_db):
         """Complements the existing test_close_removes_open_assertion_from_index
@@ -16812,6 +16761,9 @@ class TestRunIngestion:
             def checkpoint(self):
                 pass
 
+            def current_tx_count(self):
+                return 0
+
         opened_instances = []
 
         def _open(path):
@@ -18112,43 +18064,9 @@ class TestRepoTotalCountsTheBranchNotHead:
 
 
 class TestCountCommitEntitiesCountsEntitiesNotRows:
-    """#317. `(count ?e)` counts matching ROWS, not distinct entities.
+    """#317: commit census counts distinct entities across repeated assertions."""
 
-    Measured against minigraf 2.0.0: two `:type/commit` entities read 2, and a
-    SECOND live `:entity-type` row on one of them makes the same query read 3
-    while `(count-distinct ?e)` still reads 2. minigraf is not idempotent at
-    the graph level for re-transacting the same (entity, attribute, value)
-    under a different valid-from (#156) -- which is why `_watermark_update`
-    diffs its constant attributes before writing them.
-
-    THE DUPLICATE NEEDS TWO DIFFERENT VALID-FROMS, and that is why these tests
-    pass them explicitly rather than transacting twice in a row. Two writes of
-    one triple landing at the SAME valid-from collapse to a single row
-    (measured: back-to-back in-memory transacts read 1, the same pair 1.1s
-    apart read 2) -- project-minigraf/minigraf#287's pending-index behaviour.
-    A sleep-based version of this test would be both slow and timing-dependent.
-
-    WHICH ALSO BOUNDS THE REACHABILITY, and it is narrower than it first looks.
-    Ingestion CANNOT produce this duplicate on a commit entity: `_reverse_apply`
-    and `_forward_apply` transact the commit triples at `commit_ts_iso`, the
-    commit's own timestamp, so a resumed run re-walking a position whose
-    `_frontier_persist_claim` never landed (#313) re-writes the identical
-    triple at the identical valid-from and it collapses. The reachable path is
-    the PUBLIC handler: `commit` is a registered MINIGRAF_SCHEMA type, so
-    `handle_minigraf_transact` accepts `[:commit/xyz :description "..."]` and
-    writes its `:entity-type` at wall-clock valid-from -- twice, seconds apart,
-    on a mixed memory-and-ingestion graph, and the count is wrong.
-
-    WHY IT MATTERS BEYOND BEING WRONG BY ONE: #317's commit census compares
-    this number against the repo's own `git rev-list --count`. Under `count`,
-    one duplicated commit entity CANCELS one genuinely lost commit and the
-    census reads clean on a graph that lost history. The census is meant to be
-    a witness that does not inherit the write path's invariants, and using
-    `count` would make its third number correct only for as long as an
-    assumption held somewhere else.
-    """
-
-    def test_a_second_live_row_does_not_inflate_the_count(self, real_db):
+    def test_reassertion_does_not_inflate_the_count(self, real_db):
         import mcp_server
 
         mcp_server._transact(
@@ -18159,38 +18077,14 @@ class TestCountCommitEntitiesCountsEntitiesNotRows:
         )
         assert mcp_server._count_commit_entities(real_db) == 2
 
-        # The same (entity, attribute, value) at a LATER valid-from. Not a
-        # no-op: it leaves a second live row for :commit/aaa.
+        # Reasserting the same triple replaces its valid-time window in v3.
         mcp_server._transact(
             real_db, "[[:commit/aaa :entity-type :type/commit]]", "2021-01-01T00:00:00Z"
         )
-        assert mcp_server._count_commit_entities(real_db) == 2, (
-            "still two commit ENTITIES -- a second live row for one of them is "
-            "not a third commit"
-        )
-
-    def test_the_second_row_really_is_there(self, real_db):
-        """The positive control for the test above. Without it, a query that
-        matched nothing would also report the expected 2, and so would a
-        minigraf that quietly deduplicated the second write -- in which case
-        the assertion above proves nothing about the AGGREGATE at all.
-        Asserting the raw rows is what makes this a test of `count` vs
-        `count-distinct` rather than a test that two entities exist."""
-        import json
-
-        import mcp_server
-
-        for ts in ("2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z"):
-            mcp_server._transact(
-                real_db, "[[:commit/aaa :entity-type :type/commit]]", ts
-            )
-        rows = json.loads(
-            mcp_server._db_execute(
-                real_db, "(query [:find ?e :where [?e :entity-type :type/commit]])"
-            )
-        )["results"]
-        assert len(rows) == 2, "two live rows is the state this test needs to exist"
-        assert len({r[0] for r in rows}) == 1, "and they are for ONE entity"
+        assert mcp_server._count_commit_entities(real_db) == 2
+        assert _index_rows(":commit/aaa") == [
+            (":entity-type", ":type/commit", "2021-01-01T00:00:00Z", None)
+        ]
 
 
 class TestMainShutdown:
@@ -18520,12 +18414,14 @@ class TestAmbientMinigrafEnvIsScrubbed:
         (tmp_path / "conftest.py").write_text(conftest_text, encoding="utf-8")
         (tmp_path / "test_ambient.py").write_text(
             "import os\n"
-            "def test_no_ambient_minigraf_vars():\n"
-            "    leaked = sorted(k for k in os.environ if k.startswith('MINIGRAF_'))\n"
+            "def test_no_ambient_minigraf_vars(tmp_path):\n"
+            "    assert os.environ.get('MINIGRAF_GRAPH_PATH') == str(tmp_path / 'default.graph')\n"
+            "    leaked = sorted(k for k in os.environ if k.startswith('MINIGRAF_') and k != 'MINIGRAF_GRAPH_PATH')\n"
             "    assert leaked == [], leaked\n",
             encoding="utf-8",
         )
         env = dict(os.environ)
+        env["MINIGRAF_GRAPH_PATH"] = str(tmp_path / "developer.graph")
         env["MINIGRAF_NO_AUTO_INGEST"] = "1"
         env["MINIGRAF_EXTRACTION_STRATEGY"] = "llm"
         return _subprocess.run(
@@ -18961,18 +18857,14 @@ class TestHandleMemoryPrepareTurnFts5:
         assert line.count(":decision/use-redis") == 1
 
     def test_a_re_transacted_value_is_shown_once(self, real_db):
-        """Re-transacting an identical fact at a fresh valid-from leaves two
-        live index rows for one value (#156); the line must show it once."""
+        """A v2 sidecar can contain two open rows for the same fact."""
         import mcp_server
         import fact_index
-        for _ in range(2):
-            mcp_server.handle_minigraf_transact(
-                '[[:decision/use-redis :description "use redis for caching layer"]]', reason="test"
-            )
-        # Positive control: the index really does hold the value twice.
         index_path = fact_index.index_path_for(mcp_server._graph_path_current())
-        if fact_index.needs_backfill(index_path):
-            mcp_server._rebuild_index_from_graph()
+        fact_index.rebuild_index(index_path, [
+            (":decision/use-redis", ":description", "use redis for caching layer", when, None)
+            for when in ("2020-01-01", "2021-01-01")
+        ])
         raw = fact_index.query_facts(index_path, "redis caching", top_n=50, boost=2.0,
                                      historical_discount=0.5, memory_only=True)
         assert sum(r[2] == "use redis for caching layer" for r in raw) >= 2, raw
@@ -23413,10 +23305,8 @@ class TestIngestCloseLeavesNoPartiallyLiveEntity:
             f"partially applied -- retracted: {partial}"
         )
 
-    def test_a_shared_entity_attribute_pair_falls_back_to_one_retract_each(self, real_db):
-        """Two triples sharing (entity, attribute) in one retract collapse
-        under minigraf#287: one stays visible until the next checkpoint. No
-        close site produces that shape today, so the batch must not either."""
+    def test_closes_both_values_of_a_shared_entity_attribute_pair(self, real_db):
+        """The v3 bounded assertion closes both values in the same transaction."""
         import mcp_server
 
         triples = [
@@ -23429,14 +23319,9 @@ class TestIngestCloseLeavesNoPartiallyLiveEntity:
         assert self._live(real_db, triples) == []
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("nth", [1, 2])
-    async def test_resumed_ingest_matches_forward_only(self, tmp_path, monkeypatch, nth):
-        """End to end on the parity fixture: kill at the nth graph write of
-        the first close of a legacy.py entity, resume, compare to forward-only.
-        That close makes two writes now: nth=1 kills its one retract (nothing
-        landed, the resume re-closes), nth=2 its closing transact (nothing
-        live). Before #392, nth=2 was the :description retract right after
-        :ident's, and only nth=2 was red."""
+    @pytest.mark.parametrize("after_commit", [False, True])
+    async def test_resumed_ingest_matches_forward_only(self, tmp_path, monkeypatch, after_commit):
+        """Kill just before or just after the single v3 close write and verify resume."""
         import mcp_server
 
         h = TestMultiStreamParityWithForwardOnly()
@@ -23448,7 +23333,7 @@ class TestIngestCloseLeavesNoPartiallyLiveEntity:
         real_t, real_r, real_c = (
             mcp_server._transact, mcp_server._retract, mcp_server._ingest_close,
         )
-        state = {"target": False, "done": False, "seen": 0, "fired": False}
+        state = {"target": False, "done": False, "fired": False}
 
         def close(db, triples, *a, **kw):
             hit = not state["done"] and any("legacy-py" in t for t in triples)
@@ -23464,10 +23349,10 @@ class TestIngestCloseLeavesNoPartiallyLiveEntity:
                 if state["fired"]:
                     raise _HardKill()
                 if state["target"]:
-                    state["seen"] += 1
-                    if state["seen"] == nth:
-                        state["fired"] = True
-                        raise _HardKill()
+                    if after_commit:
+                        real(*a, **kw)
+                    state["fired"] = True
+                    raise _HardKill()
                 return real(*a, **kw)
             return f
 
@@ -27904,16 +27789,12 @@ class TestRebirthInsideReverseRegion:
 
     @pytest.mark.asyncio
     async def test_every_life_survives_a_later_close(self, tmp_path, monkeypatch):
-        """#383: the parity test above cannot see a defect both modes share,
-        and a second _ingest_close used to be one. minigraf's retract cancels
-        EVERY asserted window of an [e a v], so closing the second life wiped
-        the first life's bounded window of every fact whose value repeats
-        across lives (:ident among them) -- in both graphs identically. So
-        this asserts each entity's liveness against the fixture's own plan,
-        per day, in each graph on its own."""
-        h, multi, forward_only = await self._ingest_both(tmp_path, monkeypatch)
+        """Check each lifetime at the transaction that recorded its closing window."""
+        import uuid
+        from minigraf import FactFilter, MiniGrafDb
         import mcp_server
 
+        _, multi, forward_only = await self._ingest_both(tmp_path, monkeypatch)
         group_r = {
             mcp_server._code_ident("module", "gamma.py"),
             mcp_server._code_ident("function", "gamma.py", "g"),
@@ -27921,22 +27802,26 @@ class TestRebirthInsideReverseRegion:
             mcp_server._code_ident("function", "auth.py", "ghost"),
         }
         assert group_r < self._reborn()
-        # Days 2..13 (p1 .. p11, then after the tip); see _repo's plan.
-        expected = {
-            "R": ".....L.LL.LL",
-            "F": ".LLLLL.LL.LL",
-        }
-        for name, graph in (("1:1", multi), ("forward-only", forward_only)):
-            for ident in sorted(self._reborn()):
-                seen = "".join(
-                    "L" if h._raw_query(graph, (
-                        f'(query [:find ?i :valid-at "2021-03-{day:02d}T12:00:00Z" '
-                        f':where [{ident} :ident ?i]])'
-                    )) else "."
-                    for day in range(2, 14)
-                )
-                want = expected["R" if ident in group_r else "F"]
-                assert seen == want, f"{name}: {ident} lives {seen}, expected {want}"
+        for graph in (multi, forward_only):
+            db = MiniGrafDb.open(str(graph))
+            for ident in self._reborn():
+                entity = str(uuid.uuid5(uuid.NAMESPACE_OID, ident))
+                with db.fact_log(FactFilter(entities=[entity], attributes=[":ident"])) as log:
+                    versions = {
+                        (r.valid_from, r.valid_to): r.tx_count for r in log if r.asserted
+                    }
+                for birth, end in [(7 if ident in group_r else 3, 8), (9, 11), (12, None)]:
+                    start_ms = mcp_server._iso_to_epoch_ms(f"2021-03-{birth:02}")
+                    stop_ms = (mcp_server._iso_to_epoch_ms(f"2021-03-{end:02}")
+                               if end else mcp_server._VALID_TIME_FOREVER_MS)
+                    tx = versions[start_ms, stop_ms]
+                    pattern = f":where [{ident} :ident ?i]]"
+                    assert _q(db, f'[:find ?i :as-of {tx} :valid-at "2021-03-{birth:02}" '
+                                  + pattern) == [[ident]]
+                    if end:
+                        assert _q(db, f'[:find ?i :as-of {tx} :valid-at "2021-03-{end:02}" '
+                                      + pattern) == []
+            del db
 
 
 class TestStageBResumeReanchorsWalkState:

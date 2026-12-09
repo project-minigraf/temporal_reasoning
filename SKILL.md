@@ -360,11 +360,11 @@ Vendored/third-party/generated paths are skipped for AST extraction by default (
 
 Do not write to `:ingestion/watermark` or any `:ingestion/` entity directly.
 
-**Graph format version.** Ingestion stamps `:ingestion/format-version` on a new graph and refuses to run against a graph stamped at a different version — including a graph with no stamp at all, which means it predates the stamp. The check runs before any write, so a refused run leaves the graph untouched.
+**Git ingestion format version.** Ingestion stamps `:ingestion/format-version` on a new graph and refuses to run against a graph stamped at a different version — including a graph with no stamp at all, which means it predates the stamp. The check runs before any write, so a refused run leaves the graph untouched.
 
 The current version is **2** (first-parent timeline, #384): a version-1 graph was built by walking every branch interleaved, so its validity windows mean something different, and it is refused the same way.
 
-There is **no migration**. Entity idents are recomputed from `(entity type, file path, name)` on every run rather than read back, so ingesting an old-rule graph with new-rule code would create a second, forked entity for everything already stored, silently and with no error. The supported recovery is to re-ingest into a **fresh graph path**: point `MINIGRAF_GRAPH_PATH` at a new file, or delete the existing graph along with its `.fts.sqlite3` index. Re-running ingestion over the existing file does not repair it.
+Changing the git ingestion format requires re-ingestion. Entity idents are recomputed from `(entity type, file path, name)` on every run rather than read back, so ingesting an old-rule graph with new-rule code would create a second, forked entity for everything already stored, silently and with no error. The supported recovery is to re-ingest into a **fresh graph path**: point `MINIGRAF_GRAPH_PATH` at a new file, or delete the existing graph along with its `.fts.sqlite3` index. Re-running ingestion over the existing file does not repair it.
 
 **Index damage.** Before any other read, ingestion checks that the graph's two indexes agree: it lists entities through the attribute index and re-reads the ingestion-state entities plus a random sample of the rest by entity. If one index has lost an entity the other still lists, the run fails with `status: error` and a message naming project-minigraf/minigraf#370. That is what a process killed mid-save can leave behind: the graph opens cleanly, every count and scan looks healthy, and lookups by ident silently return nothing — so without the check a run would read its own watermark as missing and re-walk, or adopt a mature graph as new. Nothing repairs it in place; re-running ingestion does not. The only recovery is re-ingesting into a **fresh graph path**, as above. `minigraf_ingest_status` reports what the check covered as `index_cross_check` (`population`, `probed`, `control_probed`); `population: 0` means the graph had nothing to check, not that it was verified.
 
@@ -716,15 +716,25 @@ This is what makes a genuine single-query cross-layer join possible — see the 
 - Group by: `[:find ?role (count ?e) :where [?e :role ?role]]`
 - **`count` counts matching ROWS, `count-distinct` counts distinct values.**
   They differ whenever one entity has more than one live fact matching the
-  clause — including the same `(entity, attribute, value)` asserted twice
-  under different valid-froms, which is a live row each time. To count
+  clause, such as multiple distinct values of one attribute. To count
   ENTITIES, use `count-distinct`.
 
 ### Bi-temporal
+
 - `:as-of N` — state at transaction N
 - `:valid-at "2024-01-01"` — facts valid at date
 - `:any-valid-time` — ignore valid-time filter
 - `:db/valid-from ?vf` / `:db/valid-to ?vt` — bind a fact's own validity window as query variables (requires `:any-valid-time`); see "Querying a fact's own valid-time window"
+
+In MiniGraf v3, each transaction snapshot has one valid-time window for a given
+`[entity attribute value]`. For example, suppose transaction 4 recorded the alias
+`"bounded"` for 2020 and a later transaction reasserted the same alias for 2022.
+A query with just `:valid-at "2020-05-01"` now returns no match for that alias.
+Select transaction 4 to retrieve the earlier window:
+
+```python
+minigraf_query(datalog='[:find ?v :as-of 4 :valid-at "2020-05-01" :where [:decision/test :alias ?v]]')
+```
 
 ### Filter predicates (on values)
 - `(starts-with? ?v "text")` — value begins with text
@@ -841,8 +851,12 @@ below 1.0 demote history, 1.0 is neutral).
 
 ## Dependencies
 
-- **minigraf >= 2.0.2, < 3.0.0** — run `python install.py`, which pip-installs this spec into the project venv. The upper bound is deliberate: with no cap, CI silently resolved 2.0.0 the day it shipped and ran red for days before anyone connected the two (#286). A major bump must be a decision, not a resolver outcome. `pyproject.toml` is canonical; `install.py` (`_MINIGRAF_SPEC`) mirrors it, and the two have drifted before.
+- **minigraf == 3.0.0a0** — the installer pins this v3 prerelease in the project venv. `pyproject.toml` is canonical, and `install.py` and `skill.json` mirror the pin.
 - **Python 3** — for the wrapper
+
+On the first writable server open, MiniGraf 3.0.0a0 upgrades a MiniGraf 2.x
+graph from on-disk format v7 to v8 in place. To keep a copy that v2 can open,
+stop the server and back up the graph and its sidecars before starting v3.
 
 ## Examples
 

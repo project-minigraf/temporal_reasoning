@@ -22,7 +22,6 @@ import random
 import socket
 import re
 import signal
-import struct
 import subprocess as _subprocess
 import sys
 import threading
@@ -3592,7 +3591,7 @@ class _DbLeaseManager:
             self._prev_ref = None
             # Still under self._lock with the kernel lock held: nobody can
             # write between this check and the first cached read (#239).
-            _lineage_cache.on_open(path)
+            _lineage_cache.on_open(handle, path)
             return handle
 
     def release(self) -> None:
@@ -4131,42 +4130,16 @@ _LINEAGE_CACHE_QUERY_VAR = {
     ":entity": "?e",  # lineage-marker companion entities (_lineage_is_provisional)
 }
 
-# minigraf's v7 file header (FileHeader, minigraf src/storage/mod.rs): magic
-# "MGRF" at 0..4, format version at 4..8, last_checkpointed_tx_count at
-# 24..32. A patchable constant so a test can play an unrecognised version.
-_GRAPH_HEADER_FORMAT_VERSION = 7
-_GRAPH_HEADER_MAGIC = b"MGRF"
-
 _QUOTED_STRING_PATTERN = re.compile(r'"(?:[^"\\]|\\.)*"')
 
 
-def _graph_stamp(path: str) -> Optional[Tuple[int, Optional[int]]]:
-    """(last_checkpointed_tx_count, WAL size or None) for the graph file, or
-    None when the header is missing, unreadable, or not a v7 header.
-
-    The cross-process half of the lineage cache's validity (#239). Measured on
-    minigraf 2.0.2 and pinned by tests/test_lineage_cache.py: the count
-    advances on every CHECKPOINTED transact or retract, a foreign process's
-    included; a foreign process killed before its drop leaves a non-empty
-    `<graph>.wal` instead; a foreign open/close or read changes neither.
-    """
+def _graph_stamp(handle: MiniGrafDb, path: str) -> Optional[Tuple[int, int, int]]:
+    """File identity and the live transaction count, including replayed WAL writes."""
     try:
-        with open(path, "rb") as f:
-            header = f.read(32)
-    except OSError:
+        file_stat = os.stat(path)
+        return file_stat.st_dev, file_stat.st_ino, handle.current_tx_count()
+    except (OSError, MiniGrafError):
         return None
-    if len(header) < 32 or header[:4] != _GRAPH_HEADER_MAGIC:
-        return None
-    version, = struct.unpack_from("<I", header, 4)
-    if version != _GRAPH_HEADER_FORMAT_VERSION:
-        return None
-    tx_count, = struct.unpack_from("<Q", header, 24)
-    wal = path + ".wal"
-    try:
-        wal_size: Optional[int] = os.path.getsize(wal)
-    except OSError:
-        wal_size = None
-    return tx_count, wal_size
 
 
 def _parse_valid_from(ts: str) -> Optional[float]:
@@ -4219,7 +4192,7 @@ class _LineageQueryCache:
     def __init__(self) -> None:
         self.active = False
         self.entries: Dict[Tuple[str, str], set] = {}
-        self._stamp: Optional[Tuple[int, Optional[int]]] = None
+        self._stamp: Optional[Tuple[int, int, int]] = None
         self.stats = {"hits": 0, "misses": 0, "clears": 0}
 
     def enable(self) -> None:
@@ -4241,11 +4214,11 @@ class _LineageQueryCache:
             self.entries.clear()
             self._stamp = None
 
-    def on_open(self, path: str) -> None:
+    def on_open(self, handle: MiniGrafDb, path: str) -> None:
         with _db_native_lock:
             if not self.active:
                 return
-            stamp = _graph_stamp(path)
+            stamp = _graph_stamp(handle, path)
             if stamp is None or self._stamp is None or stamp != self._stamp:
                 self.clear()
             self._stamp = None
@@ -4256,7 +4229,7 @@ class _LineageQueryCache:
                 return
             try:
                 _db_checkpoint(handle)
-                stamp = _graph_stamp(path)
+                stamp = _graph_stamp(handle, path)
             except Exception:
                 stamp = None
             if stamp is None:
@@ -4892,8 +4865,8 @@ def _index_write(
     triples: List[Tuple[str, str, str, Optional[str], Optional[str]]],
     index_con: Optional[Any] = None,
 ) -> None:
-    """Apply an insert or delete to the fact index, never raising -- index
-    maintenance must never block a graph write. action is 'insert' or 'delete'. When
+    """Apply an assertion or deletion to the fact index, never raising -- index
+    maintenance must never block a graph write. When
     index_con is provided, writes onto it without committing (caller controls
     the transaction boundary — used by ingestion's batching). Otherwise opens
     a connection, writes, commits, and closes immediately.
@@ -4901,17 +4874,14 @@ def _index_write(
     if not triples:
         return
     try:
+        write = fact_index.record_assertions if action == "insert" else fact_index.delete_facts
         if index_con is not None:
-            (fact_index.insert_facts if action == "insert" else fact_index.delete_facts)(
-                index_con, triples
-            )
+            write(index_con, triples)
             return
         path = fact_index.index_path_for(_graph_path_current())
         con = fact_index.open_writer(path)
         try:
-            (fact_index.insert_facts if action == "insert" else fact_index.delete_facts)(
-                con, triples
-            )
+            write(con, triples)
             con.commit()
         finally:
             con.close()
@@ -5222,11 +5192,10 @@ def _asserted_windows_ms(db: Any, triple: str, entity: str) -> List[Tuple[int, i
     """Every asserted valid window [valid-from, valid-to) of one literal
     [e a v] triple, as epoch ms, across all valid time.
 
-    :any-valid-time is what lets the pseudo-attributes bind at all. They bind
+    MiniGraf v3 returns the latest assertion's window at the current transaction.
+    The valid-time pseudo-attributes bind
     to the EAV clause on `entity` immediately before them -- the triple
-    itself, so another attribute's window cannot leak in. A retracted
-    assertion is not returned; an earlier lifecycle's bounded window is,
-    because it is still an asserted fact.
+    itself, so another attribute's window cannot leak in.
     """
     raw = _db_execute(
         db,
@@ -5237,36 +5206,7 @@ def _asserted_windows_ms(db: Any, triple: str, entity: str) -> List[Tuple[int, i
 
 
 def _retract_closing_at(db: Any, facts: str, valid_to: Optional[str]) -> Dict[str, Any]:
-    """Close each [e a v] triple's live window at valid_to, or at now when
-    valid_to is None (#375, #380).
-
-    retract takes no temporal options, so this is _ingest_close's idiom on a
-    public write: retract the live assertion, then re-transact it bounded
-    [its own valid-from, valid_to). Live means open-ended and already
-    started; the earliest such valid-from wins, since a value re-asserted at
-    a later valid-from (#156) has been true continuously since the first.
-
-    minigraf's retract removes EVERY asserted window of the triple, not only
-    the live one (measured on 2.0.2: an earlier lifecycle's bounded window
-    reads empty at its own :valid-at afterwards). So every other window read
-    back beforehand is re-transacted verbatim too, graph-only -- the fact
-    index already holds those rows, and _retract only deletes live ones.
-    The closing window is written LAST: minigraf#435 (v3.0.0) makes the
-    latest assertion of an [e a v] its one current window, so this whole
-    dance becomes one transact with :valid-to, and the restore goes, when
-    the minigraf cap moves to 3.x. _ingest_close does the same (#383).
-
-    Every triple is checked before anything is written -- parseable, live,
-    and starting strictly before a caller-chosen valid_to, since minigraf
-    stores an empty or inverted window without complaint (measured) -- so a
-    refusal leaves the graph untouched. When the end defaults to now, a fact
-    whose valid-from IS now (same millisecond) gets a one-millisecond window
-    rather than a refusal or an empty one: it was true, briefly, and the
-    caller asked for nothing it could have got wrong. Each window is written
-    in its own call: two values of one (entity, attribute) can share a
-    valid-from, and batching them collapses to the last until the next
-    checkpoint (minigraf#287).
-    """
+    """Validate every live triple, then replace its window with a bounded v3 assertion."""
     matches = list(_FACTS_TRIPLE_PATTERN.finditer(facts))
     leftover = _FACTS_TRIPLE_PATTERN.sub("", facts)
     if not matches or leftover.strip("[], \t\r\n"):
@@ -5278,7 +5218,7 @@ def _retract_closing_at(db: Any, facts: str, valid_to: Optional[str]) -> Dict[st
         }
     now_iso = _now_utc_ms()
     now_ms = _iso_to_epoch_ms(now_iso)
-    closes: List[Tuple[str, str, str, List[Tuple[int, int]]]] = []
+    closes: List[Tuple[str, str, str]] = []
     for m in matches:
         triple = m.group(0)
         if any(triple == c[0] for c in closes):
@@ -5299,27 +5239,16 @@ def _retract_closing_at(db: Any, facts: str, valid_to: Optional[str]) -> Dict[st
             }
         else:
             vt_iso = valid_to
-        others = [
-            (vf, vt) for vf, vt in windows
-            if not (vt == _VALID_TIME_FOREVER_MS and vf <= now_ms)
-        ]
-        closes.append((triple, vf_iso, vt_iso, others))
+        closes.append((triple, vf_iso, vt_iso))
     raw = ""
-    for triple, vf_iso, vt_iso, others in closes:
-        _retract(db, f"[{triple}]")
-        for vf, vt in others:
-            _transact(
-                db, f"[{triple}]", _epoch_ms_to_iso(vf),
-                valid_to=None if vt == _VALID_TIME_FOREVER_MS else _epoch_ms_to_iso(vt),
-                index_triples=[],
-            )
+    for triple, vf_iso, vt_iso in closes:
         raw = _transact(db, f"[{triple}]", vf_iso, valid_to=vt_iso)
     result = _parse_tx_result(raw)
     if result["ok"]:
         result["valid_to"] = valid_to or now_iso
         result["closed"] = [
             {"fact": triple, "valid_from": vf_iso, "valid_to": vt_iso}
-            for triple, vf_iso, vt_iso, _ in closes
+            for triple, vf_iso, vt_iso in closes
         ]
     return result
 
@@ -6516,94 +6445,17 @@ def _ingest_close(
     reason: str,
     index_con: Optional[Any] = None,
 ) -> None:
-    """Close a fact's valid window at the deletion commit timestamp.
-
-    Two-step process:
-    1. Retract each original open-ended fact so it vanishes from current-time
-       queries (retract has no temporal options, so this removes the unbounded
-       assertion from the live view while keeping it in transaction history).
-       This is also the step that removes the fact from the live index.
-    2. Re-transact the same facts with explicit :valid-from + :valid-to so the
-       historical valid window is preserved for point-in-time queries. This
-       half is bounded (valid_to is not None) but IS indexed too, as a
-       historical row carrying its window -- this is what makes a closed
-       entity's facts recoverable through the fact index as a labeled entry
-       point into history, instead of just vanishing.
-
-    The retract is ONE call for the whole close (#392). It used to be one per
-    triple, :ident first, and a kill after the first left the entity with no
-    live :ident while every other fact stayed live and unbounded -- forever,
-    because the resume's preload only rediscovers an entity whose
-    :entity-type, :ident, :path/:file, :description and :introduced-by are
-    ALL live, so nothing re-closed it. One call leaves the triples all live
-    (the resume re-closes them) or none live. What a kill between that call
-    and step 2 still costs is history: the closing window and any restored
-    earlier lives are never written. Nothing stays live, and no ordering of
-    separate calls avoids it -- step 2 must follow the retract, which cancels
-    whatever came before it.
-
-    Batching is safe under minigraf#287 only across DISTINCT (entity,
-    attribute) pairs, and every close today is that: _build_close_triples
-    writes one value per attribute of the entity plus one :contains per
-    distinct parent, and every other close site passes a single triple. A
-    close that ever carries two triples sharing a pair (two
-    [module :contains fn] for one module) falls back to one retract per
-    triple, and gives up the property above for it.
-
-    minigraf's retract cancels EVERY asserted window of an [e a v], not only
-    the live one, so step 1 alone wiped an earlier life's bounded window of
-    every fact whose value repeats across lives (:ident, :entity-type,
-    :path, :contains, ...) the second time an entity was closed (#383). So
-    each triple's bounded windows are read back first and re-transacted
-    verbatim after its retract, graph-only -- the fact index already holds
-    those rows, and _retract only deletes live ones -- exactly as the public
-    close path does (_retract_closing_at, #380). Open windows are the life
-    being closed and are not restored; nor is a window identical to the one
-    step 2 writes, which a re-walk (#313) would otherwise assert twice.
-
-    The restores are written BEFORE step 2 on purpose. minigraf#435 (v3.0.0)
-    makes the latest assertion of an [e a v] its one current window, so the
-    closing window must be the last one asserted. Under that model the
-    restore step is wasted work -- earlier lives are reachable only through
-    :as-of -- and this whole function becomes one transact with :valid-to
-    when the minigraf cap moves to 3.x.
-    """
+    """Replace every triple's latest valid window together at the deletion commit."""
     if not triples:
         return
-    closing_window = (
-        _iso_to_epoch_ms(original_ts_iso), _iso_to_epoch_ms(commit_ts_iso),
-    )
-    restores = []
-    pairs = []
-    for triple in triples:
-        m = _FACTS_TRIPLE_PATTERN.fullmatch(triple)
-        if m is None:
-            pairs.append(None)
-            continue
-        pairs.append((m.group(1), m.group(2)))
-        restores.extend(
-            (triple, vf, vt)
-            for vf, vt in _asserted_windows_ms(db, triple, m.group(1))
-            if vt != _VALID_TIME_FOREVER_MS and (vf, vt) != closing_window
-        )
-    if None in pairs or len(set(pairs)) != len(pairs):
-        retract_calls = [[t] for t in triples]
+    facts = "[" + " ".join(triples) + "]"
+    if _iso_to_epoch_ms(commit_ts_iso) <= _iso_to_epoch_ms(original_ts_iso):
+        # Equal or out-of-order commit timestamps leave no valid instants.
+        # Retract the live facts; the original assertions remain in tx history.
+        _retract(db, facts, index_con=index_con)
     else:
-        retract_calls = [triples]
-    for batch in retract_calls:
-        try:
-            _retract(db, "[" + " ".join(batch) + "]", index_con=index_con)
-        except Exception:
-            pass  # best-effort: original may not exist if preload was incomplete
-    for triple, vf, vt in restores:
-            _transact(
-                db, f"[{triple}]", _epoch_ms_to_iso(vf),
-                valid_to=_epoch_ms_to_iso(vt), index_triples=[],
-            )
-    facts_str = "[" + " ".join(triples) + "]"
-    _transact(
-        db, facts_str, original_ts_iso, valid_to=commit_ts_iso, index_con=index_con,
-    )
+        _transact(db, facts, original_ts_iso, valid_to=commit_ts_iso, index_con=index_con)
+
 
 
 def _watermark_query(db: Any) -> Optional[str]:
@@ -9840,7 +9692,8 @@ def _rebuild_index_from_graph() -> None:
                 datetime.datetime.fromtimestamp(int(vt_ms) / 1000, datetime.timezone.utc)
                 .strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
             )
-        triples.append((entity, str(a), str(v), vf_iso, vt_iso))
+        value = str(v).lower() if isinstance(v, bool) else str(v)
+        triples.append((entity, str(a), value, vf_iso, vt_iso))
     path = fact_index.index_path_for(_graph_path_current())
     fact_index.rebuild_index(path, triples)
 

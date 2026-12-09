@@ -124,6 +124,8 @@ Include `[git-ingestion]` to install Tree-sitter. Without it, Git ingestion skip
 
 Without `MINIGRAF_GRAPH_PATH`, the server opens `memory.graph` in its working directory. This setup does not install hooks or `SKILL.md`. The agent sees the tool descriptions and examples, but not the skill's syntax, entity types, or write policy. To save facts, the agent must call the tools.
 
+**Upgrading a MiniGraf 2.x graph.** The first writable open with MiniGraf 3.0.0a0 converts the graph from format v7 to v8 in place. If you need to reopen it with v2, stop the server and back up the graph and its sidecars before the upgrade. In v3, reasserting the same entity, attribute, and value replaces its valid-time window. To query an earlier window, use `:as-of` to select the transaction where that window was current, together with `:valid-at`.
+
 ### Full install
 
 `install.py` requires an explicit `--harness` so it only touches the files for the agent you're setting up: `claude-code`, `opencode`, or `codex`.

@@ -282,12 +282,9 @@ Its model (v3.0.0): each `[e a v]` has exactly ONE current valid-time window at
 a given transaction time — the latest assertion wins, and earlier windows stay
 reachable only through `:as-of`. Closing is then a plain `transact` with
 `:valid-to`. On minigraf 2.x every window newer than the last retraction stays
-live, which is what the restore step below relies on. **When the minigraf cap
-moves to 3.x, both close paths (`_retract_closing_at`, `_ingest_close`) are
-redone as one `transact` with `:valid-to` and the restore step is deleted** —
-under v3 a triple true over two separate periods is no longer two live
-windows, by design. Until then both paths write the closing window LAST, so
-the data already reads correctly under v3's latest-assertion rule.
+live, which is what the restore step below relies on. With the v3 pin, both close paths replace the current window with a bounded
+assertion. A commit with no elapsed valid time retracts its facts. Transaction
+history retains the earlier assertions.
 
 A retract with a valid time closes the window rather than removing the fact
 (`_retract_closing_at`, `_ingest_close`'s idiom), and it rests on a measured
@@ -697,7 +694,7 @@ in ONE transact share `(entity, attribute, tx_count, asserted)`, and 2.0.0's
 index's unstable sort put first — so a HEALTHY entity could read
 `{:type/decision}` through AEVT and `{:type/constraint}` through EAVT (3 of 6
 graphs built through `handle_minigraf_transact`, measured). **minigraf 2.0.2
-(#380) dropped that dedup, and the floor is now 2.0.2 (#239):** both indexes
+(#380) dropped that dedup, before the floor was raised to 2.0.2 (#239):** both indexes
 return every value (40 of 40 graphs, measured), and
 `tests/test_index_cross_check.py` pins it. The check still refuses ONLY when
 exactly one side is empty; both non-empty but different — unreachable on real
@@ -724,11 +721,10 @@ sampled only what AEVT listed would pass an AEVT-damaged graph as "nothing to
 probe". `index_cross_check.population == 0` is reported, never read as
 verified (#316's denominator idiom).
 
-The tests build real damage, not a fake: `tests/test_index_cross_check.py`'s
-`_keep_rightmost_leaf` points one index's root page in the v7 header at that
-tree's rightmost leaf and re-CRCs the header. minigraf trusts it because
-`index_checksum` covers pages 1..page_count, never the header page. The helper
-asserts every layout fact it uses, so a minigraf format change fails it loudly.
+The file-backed cross-check tests keep one leaf of a multi-leaf index and
+assert that reads through the two indexes disagree before testing detection.
+The v8 fixture helper selects the newest checksummed meta page and reads
+child pointers from the v8 B+tree.
 
 Cost: 0.10 s for the population scan at 6,148 entities, 0.56 ms per EAVT probe
 (~0.4 s total); the scan is linear in entities (~25 s extrapolated at 1.6M,
@@ -755,8 +751,8 @@ project-minigraf/minigraf#304). minigraf has enforced this since 1.2.2: a second
 open raises `Database is already open in this process` instead of silently
 succeeding. That makes the bug visible, not absent.
 
-**The floor is `minigraf>=2.0.2,<3.0.0`** as of #239 (2.0.0 from #284 item 6
-until then). It was raised on a same-batch A/B
+**MiniGraf is pinned to `3.0.0a0`.** The previous 2.0.2 floor was chosen in
+#239 using a same-batch A/B
 (`evals/at_scale/probe_minigraf_upgrade_cost.py`,
 `results/239-minigraf-2.0.2-ab.json`): full-history ingestion of this repo,
 interleaved 2.0.0/2.0.2/2.0.0/2.0.2 under twin venvs differing only in
@@ -765,7 +761,7 @@ minigraf, wrote identical graphs (fact_audit divergence 0 in all four), both
 **2.0.2 graph FILES are ~70% larger for identical facts** (597 MB vs 352 MB
 full history; 8.2 MB vs 5.0 MB at 151 commits) and stable across further
 checkpoints — not a correctness issue, not gated, cause unverified. Handle-drop
-cost was too noisy across the two 2.0.2 runs (59% spread) to call. The upper bound is
+cost was too noisy across the two 2.0.2 runs (59% spread) to call. The former upper bound was
 deliberate: with no cap, CI silently resolved 2.0.0 the day it shipped and ran
 red for days before anyone connected the two (#286). A major bump must be a
 decision, not a resolver outcome. `install.py` mirrors this spec and is
@@ -1709,9 +1705,8 @@ checkpoint, outside `_CheckpointPolicy`. Measured on an ArangoDB ingest at
 disk writes for ~2 MB/min of growth, and ingestion rate falling as 1/graph
 size. Worse, 2 s + 7.5 s already exceeded the hooks' 5 s deadline, so the
 windows no longer protected the writes they existed for. The suppression
-switch (`OpenOptions::wal_checkpoint_threshold = usize::MAX`) is not exposed
-over FFI (minigraf#322), and minigraf 2.0.2 is tagged the final planned 2.x,
-so it will not arrive under our `<3.0.0` cap.
+switch (`OpenOptions::wal_checkpoint_threshold = usize::MAX`) was unavailable
+over FFI in 2.0.2 (minigraf#322).
 
 `_run_ingestion` now takes a **run hold** -- one `db_lease_async(extended=True)`
 from the start of the walk to after the final checkpoint -- so every lease
@@ -1779,9 +1774,8 @@ pauses); `prepare_hook`'s rare backfill lease (index missing) cannot run
 mid-ingestion; a spooled fact is invisible to retrieval until the next
 boundary drains it; minigraf's own 1000-WAL-entry auto-checkpoint is still
 O(graph size) and is now the dominant checkpoint term during a run (#376/#377
-reduce its frequency). When the cap moves to 3.x and minigraf#322 lands, the
-run hold could be replaced by opening with the threshold suppressed -- but
-nothing about the spool depends on that.
+reduce its frequency). The v3 binding exposes the checkpoint threshold. Changing the run hold
+would require separate timing and concurrency checks.
 
 **SUPERSEDED IN PART by #379 (the next paragraph and the window/yield
 paragraphs after it, down to `probe_sweep_window_cost.py`, are kept as
@@ -2274,7 +2268,7 @@ standing decision.
 (#239).** minigraf 2.0.2 (#380) cut a bound-entity point query to O(that
 attribute's own history), which leaves exactly the attributes lineage keeps
 rewriting — `:introduced-by`, `:modified-in` — expensive until minigraf#379
-(v3.0.0, excluded by our cap). `_LineageQueryCache` (mcp_server.py) caches
+(v3.0.0, released after this measurement). `_LineageQueryCache` (mcp_server.py) caches
 `[<e> <attr> ?v]` for `:introduced-by`, `:modified-in`, `:ident` and the
 lineage marker's `:entity`, read through `_point_query_values`. Measured before
 it was built (`evals/at_scale/probe_lineage_cache_hit_rate.py`, full history):
@@ -2306,16 +2300,11 @@ Four things it rests on, each ablation-proven in `tests/test_lineage_cache.py`:
   * **Across handles it is kept only while no other process can have
     written.** Per-handle scope would forfeit ~510 of the 650 s (a run opens
     ~319 handles, #280's windows). `before_drop` checkpoints while we still
-    hold the handle and records `_graph_stamp` — the v7 header's
-    `last_checkpointed_tx_count` (bytes 24..32) plus the `.wal` size — and
-    `on_open` compares it right after the next open, clearing on any
-    difference, a missing stamp, or a header version other than 7. **The
-    stamp is taken BEFORE the drop, never after**: the drop releases the
-    kernel lock, and a foreign writer landing in that gap would be baked into
-    the stamp. It costs nothing, because minigraf's drop-time checkpoint skips
-    when nothing is pending — the work moves, it is not repeated. A foreign
-    read or bare open/close moves neither half (measured, and pinned by
-    `TestGraphStamp`), so the hooks' reads do not cost the cache.
+    hold the handle and records the file identity and MiniGraf's public
+    `current_tx_count()`. On the next open, the engine has replayed any
+    pending WAL. The cache clears if the file or count changed or the stamp
+    is unavailable. Sampling before the drop and after the open keeps both
+    reads inside the kernel lock. A foreign read preserves the cache.
   * **Active only inside `_run_ingestion`** (enabled in its try, disabled in
     the outer finally, and by `_lease_manager.reset()`), so `call_tool` and the
     long-lived server's memory are unchanged. `_LINEAGE_CACHE_ENABLED` is the

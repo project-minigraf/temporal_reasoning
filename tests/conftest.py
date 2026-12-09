@@ -6,7 +6,7 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def _scrub_ambient_minigraf_env(monkeypatch):
+def _scrub_ambient_minigraf_env(monkeypatch, tmp_path):
     """Remove every ``MINIGRAF_*`` variable inherited from the developer's shell.
 
     Each of these is a knob on production behaviour, so inheriting one only ever
@@ -41,6 +41,10 @@ def _scrub_ambient_minigraf_env(monkeypatch):
     """
     for name in [key for key in os.environ if key.startswith("MINIGRAF_")]:
         monkeypatch.delenv(name, raising=False)
+    # A writable v3 open migrates a v2 file in place. Tests that omit a graph
+    # path (and their child processes) must never open the developer's graph.
+    monkeypatch.setenv("MINIGRAF_GRAPH_PATH", str(tmp_path / "default.graph"))
+
 
 
 @pytest.fixture(autouse=True)

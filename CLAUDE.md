@@ -45,8 +45,7 @@ subject to the single-handle invariant.
   (`pytest.yml`), classifiers and floor agree by construction; add a new
   interpreter as a matrix row + classifier, never a cap (cap only on a recorded
   failure). `install.py`'s `check_python_version` mirrors the floor.
-- **minigraf `>=2.0.2,<3.0.0`.** The upper cap is deliberate — a major bump is a
-  decision, not a resolver outcome (#286). `mcp<2.0.0` until the handler-API
+- **minigraf `==3.0.0a0`.** The first writable open upgrades v2 graphs to format v8. `mcp<2.0.0` until the handler-API
   migration.
 - **PyPI metadata is stamped at release.** A dependency bound change protects
   only developers until a release is cut.
@@ -95,11 +94,9 @@ The fact index is bi-temporal (historical facts included, labelled with validity
   conflicting → refused, never defaulted (#375).
 - **`minigraf_retract` CLOSES by default**; only `mode="correct"` does minigraf's
   "was wrong" retract (#380). Close refuses a non-live fact and `valid_at <= valid-from`.
-- **minigraf `retract` removes EVERY window of an `[e a v]`.** Both close paths
-  (`_retract_closing_at`, `_ingest_close`) read all windows first and restore the
-  non-live ones (#383), writing the closing window last. When the cap moves to
-  minigraf 3.x: redo both as one `transact` with `:valid-to` and delete the
-  restore step (minigraf#435).
+- **Each triple has one valid-time window at a given transaction.** Both close paths
+  replace it with one bounded assertion. Earlier windows remain queryable with
+  `:as-of` (minigraf#435).
 
 ## minigraf Behaviours to Respect
 
@@ -107,12 +104,11 @@ The fact index is bi-temporal (historical facts included, labelled with validity
   through `_DbLeaseManager` (refcount authoritative; open 0→1, drop 1→0). Read the
   comment above `_db_native_lock` before touching DB lifecycle. Never reuse a
   handle via weakref (#253).
-- **minigraf#287 (open)**: facts sharing `(entity, attribute, valid_from)` in one
-  transact collapse to the last. `:contains`, `:depends-on`, `:parent` are
-  transacted ONE PER CALL — never batch those loops. Retracts collapse the same
-  way; batch only across distinct `(entity, attribute)` pairs.
-- **Dropping a handle runs a full O(graph) checkpoint**; minigraf's 1000-WAL-entry
-  auto-checkpoint counts CALLS. Fewer write calls = fewer checkpoints.
+- **Multi-valued attributes.** MiniGraf v3 preserves distinct values of the same
+  attribute in a batch. Existing one-per-call ingestion loops originated with
+  the v2 pending-index issue (minigraf#287).
+- **Checkpoint costs** motivated the ingestion run hold on v2. Keep the
+  existing checkpoint policy until its workload has been measured on v3.
 - **Locking is the kernel's `flock` on `.graph`** — no PID sidecar. `<graph>.owner`
   is our advisory hint (heartbeat mtime, never PID liveness); correctness rests on
   the kernel lock.
