@@ -138,7 +138,7 @@ Run `install.py` from your project root. The installer creates a virtual environ
 
 **Optional — LLM extraction strategy:** `install.py` defaults to heuristic (regex) extraction, which requires no API key. To use LLM-based extraction, set `MINIGRAF_EXTRACTION_STRATEGY=llm` and `ANTHROPIC_API_KEY=<your key>` in `.claude/settings.local.json` after running the script.
 
-**Upgrading from the MCP-only setup in Claude Code:** clone the repository and run `install.py` from the project root. It keeps the `uvx` command, adds absolute graph and index paths to the `temporal-reasoning` entry in `.mcp.json`, and leaves other servers alone. The graph path is `<your project>/memory.graph` and the index is `memory.graph.fts.sqlite3` beside it. If the server used the default graph path from the project root, it will open the same graph. Otherwise, stop the server, move your existing graph to the new location, and restart.
+**Upgrading from the MCP-only setup in Claude Code.** Clone the repository and run `install.py --harness claude-code` from the project root. The installer updates the `uvx` invocation and preserves every existing environment setting in the project's `temporal-reasoning` entry in `.mcp.json`. If `MINIGRAF_GRAPH_PATH` is missing, it defaults to `<your project>/memory.graph`. If `MINIGRAF_INDEX_PATH` is missing, it defaults to the configured graph path with `.fts.sqlite3` appended. If your previous setup supplied either path outside `.mcp.json`, put that path in the entry's `env` before upgrading.
 
 ### OpenCode
 
