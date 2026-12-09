@@ -25037,13 +25037,9 @@ class TestCorrectionSweepApply:
         multiple children of one module's :contains facts into a single
         _transact/_retract call.
 
-        _re_date_structural_facts makes one call per triple (#233). This caller
-        does not rely on that split: a child's own candidate-triples list carries exactly
-        its own containment edge, and module_candidate_triples carries none,
-        so _re_date_structural_facts is only ever handed 0 or 1 :contains
-        triple per call here regardless of the split. The constraint the
-        split guards against is real elsewhere (minigraf#287 / #222 phase
-        2b1), just not exercised by this test."""
+        Each child contributes its own containment edge here. The direct
+        sibling test exercises multiple values for one parent's :contains in
+        a single input to _re_date_structural_facts."""
         import mcp_server
         import frontier_registry
         repo = tmp_path / "repo"
@@ -25092,6 +25088,7 @@ class TestCorrectionSweepApply:
         _subprocess.run(["git", "config", "user.name", "T"], cwd=repo, check=True, capture_output=True)
         bodies = "\n\n".join(f"def f{i}():\n    return 0" for i in range(8))
         (repo / "wide.py").write_text(bodies + "\n")
+        (repo / "other.py").write_text(bodies + "\n")
         _subprocess.run(["git", "add", "."], cwd=repo, check=True, capture_output=True)
         _subprocess.run(["git", "commit", "-m", "c0"], cwd=repo, check=True, capture_output=True)
         linearization = frontier_registry.build_linearization(str(repo))
@@ -25115,12 +25112,74 @@ class TestCorrectionSweepApply:
             mcp_server._retract = real_retract
 
         marker_retracts = [f for f in retracts if ":type/lineage-marker" in f]
+        structural_retracts = [f for f in retracts if ":file " in f or ":contains " in f]
+        # Eight rounds carry one sibling edge per parent. The distinct
+        # attributes in the first round spill into a second 64-fact write.
+        assert len(structural_retracts) == 9
         assert len(marker_retracts) == 1, (
             f"one retract for every marker at this commit; got {len(marker_retracts)}"
         )
-        for i in range(8):
-            ident = mcp_server._code_ident("function", "wide.py", f"f{i}")
-            assert mcp_server._lineage_is_provisional(real_db, ident) is False
+        for file_name in ("wide.py", "other.py"):
+            module = mcp_server._code_ident("module", file_name)
+            children = set(mcp_server._point_query_values(real_db, module, ":contains"))
+            expected = {mcp_server._code_ident("function", file_name, f"f{i}") for i in range(8)}
+            assert children == expected
+            assert all(not mcp_server._lineage_is_provisional(real_db, child) for child in children)
+
+    def test_many_independent_files_bound_each_sweep_write(self, real_db):
+        import mcp_server as m
+
+        commit = "123456789abc"
+        ts = "2020-01-01T00:00:00Z"
+        files = []
+        for i in range(65):
+            path = f"module_{i}.py"
+            triples = m._precompute_file_triples(path, {}, f":commit/{commit}", {})
+            files.append(("A", path, {}, triples, ""))
+        modules = [row[3]["module_ident"] for row in files]
+        m._entity_introduced_by_set_provisional_batch(real_db, modules, f":commit/{commit}", ts)
+        with execute_spy() as calls:
+            assert m._correction_sweep_apply(real_db, commit, ts, files) == 0
+        writes = [q for q in calls if q.startswith(("(transact ", "(retract "))]
+        assert max(len(m._parse_facts_block(q)) for q in writes) <= 64
+        assert all(m._entity_ident_is_live(real_db, ident) for ident in modules)
+        assert not any(m._lineage_is_provisional(real_db, ident) for ident in modules)
+
+    def test_interrupted_re_date_retries_before_confirming_colliding_paths(self, real_db, monkeypatch):
+        import mcp_server as m
+
+        commit = "123456789abc"
+        ts = "2020-01-01T00:00:00Z"
+        extracted = {"functions": ["first", "second"]}
+        files = []
+        for path in ("pkg/a.py", "pkg-a.py"):
+            triples = m._precompute_file_triples(path, extracted, f":commit/{commit}", {})
+            files.append(("A", path, extracted, triples, ""))
+        first, second = (row[3] for row in files)
+        module = first["module_ident"]
+        assert module == second["module_ident"]
+        children = [ident for ident, _, _ in first["function_entries"]]
+        idents = [module, *children]
+        m._entity_introduced_by_set_provisional_batch(real_db, idents, f":commit/{commit}", ts)
+
+        transact = m._transact
+        def fail_on_second_edge(db, facts, *args, **kwargs):
+            if f"[{module} :contains {children[1]}]" in facts:
+                raise RuntimeError("interrupted re-date")
+            return transact(db, facts, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(m, "_transact", fail_on_second_edge)
+            with pytest.raises(RuntimeError, match="interrupted re-date"):
+                m._correction_sweep_apply(real_db, commit, ts, files)
+        assert all(m._lineage_is_provisional(real_db, ident) for ident in idents)
+        assert m._correction_sweep_through_query(real_db) is None
+
+        assert m._correction_sweep_apply(real_db, commit, ts, files) == 0
+        assert m._correction_sweep_through_query(real_db) == commit
+        assert not any(m._lineage_is_provisional(real_db, ident) for ident in idents)
+        assert set(m._point_query_values(real_db, module, ":contains")) == set(children)
+        assert m._point_query_values(real_db, module, ":path") == ["pkg/a.py"]
 
     def _pos_map(self, repo):
         import mcp_server, frontier_registry
@@ -25545,8 +25604,8 @@ class TestParseStreamRatio:
 
 class TestReDateStructuralFactsKeepsEverySiblingEdge:
     """#284 item 6 / minigraf#287: _re_date_structural_facts must write
-    one triple at a time to keep sibling edges from collapsing. No test
-    previously checked this.
+    sibling edges in separate calls to keep their shared parent and attribute
+    from collapsing them into a single value.
 
     minigraf#287 is still OPEN and reproduces identically on 1.2.3 and 2.0.0:
     facts sharing (entity, attribute, valid_from) in ONE transact collapse to
@@ -25564,6 +25623,35 @@ class TestReDateStructuralFactsKeepsEverySiblingEdge:
 
     Two siblings is the minimum that can collide, so this uses three.
     """
+
+    def test_independent_structural_facts_take_one_wal_entry_per_operation(self, real_db):
+        import mcp_server
+
+        triples = [
+            '[:field/token :description "token"]',
+            '[:module/auth :contains :field/token]',
+            '[:class/Session :contains :field/token]',
+        ]
+        old_ts = "2020-06-01T00:00:00Z"
+        new_ts = "2020-01-01T00:00:00Z"
+        for triple in triples:
+            mcp_server._transact(real_db, f"[{triple}]", old_ts)
+
+        def values_at(stamp):
+            raw = mcp_server._db_execute(
+                real_db,
+                f'(query [:find ?d ?m ?c :valid-at "{stamp}" :where '
+                '[:field/token :description ?d] [:module/auth :contains ?m] '
+                '[:class/Session :contains ?c]])',
+            )
+            return json.loads(raw)["results"]
+
+        assert values_at(new_ts) == []
+        with execute_spy() as calls:
+            mcp_server._re_date_structural_facts(real_db, triples, new_ts)
+        assert values_at(new_ts) == values_at(old_ts) == [["token", ":field/token", ":field/token"]]
+        assert sum(q.startswith("(retract ") for q in calls) == 1
+        assert sum(q.startswith("(transact ") for q in calls) == 1
 
     def test_every_sibling_contains_edge_survives_re_dating(self, real_db):
         import mcp_server
@@ -31206,7 +31294,8 @@ class TestCorrectionSweepNextReasons:
         import mcp_server
         import ingest_progress
 
-        source = inspect.getsource(mcp_server._correction_sweep_next)
+        source = (inspect.getsource(mcp_server._correction_sweep_next)
+                  + inspect.getsource(mcp_server._next_in_sweep_region))
         tree = ast.parse(source)
 
         reasons = set()
@@ -31321,6 +31410,48 @@ class TestIngestStatusPhase4E2E:
         assert all(s[0] == "sweeping" and s[1] == "running" for s in samples)
         sw = status["streams"]["sweep"]
         assert (sw["state"], sw["swept"], sw["to_sweep"]) == ("done", to_sweep, to_sweep)
+
+    def test_sweep_reuses_frontiers_and_status_can_sample_its_writer(self, tmp_path, monkeypatch):
+        from concurrent.futures import ThreadPoolExecutor
+        import mcp_server
+
+        monkeypatch.setenv("MINIGRAF_INGEST_WORKERS", "1")
+        repo = _phase4_linear_repo(tmp_path, 12)
+        seen = []
+        read_bounds = mcp_server._frontier_read_bounds
+
+        def record(db, ident):
+            if mcp_server._ingest_progress.get("phase") == "sweeping":
+                seen.append(ident)
+            return read_bounds(db, ident)
+
+        snapshots = []
+        read_watermark = mcp_server._correction_sweep_through_query
+
+        def sample(db):
+            run = mcp_server._ingest_progress.get("_run")
+            if not snapshots and run and run.snapshot()["streams"]["sweep"]["state"] == "running":
+                # Poll from a different thread while the writer is inside selection.
+                with ThreadPoolExecutor(max_workers=1) as poller:
+                    status = poller.submit(mcp_server.handle_minigraf_ingest_status).result(timeout=5)
+                snapshots.append(status["streams"]["sweep"])
+            return read_watermark(db)
+
+        monkeypatch.setattr(mcp_server, "_correction_sweep_through_query", sample)
+        monkeypatch.setattr(mcp_server, "_frontier_read_bounds", record)
+        status, commits = _phase4_run(repo, tmp_path / "g.graph", monkeypatch)
+        sweep = status["streams"]["sweep"]
+        assert status["status"] == "complete" and commits == 12
+        assert sweep["swept"] == sweep["to_sweep"] >= 4
+        # Stage B plans once. The final lineage fold independently checks high.
+        assert seen.count(mcp_server._FRONTIER_LOW_IDENT) == 1
+        assert seen.count(mcp_server._FRONTIER_HIGH_IDENT) == 2
+        (active,) = snapshots
+        assert any(frame.startswith("_next_in_sweep_region:") for frame in active["writer_stack"])
+        assert sweep["writer_stack"] is None
+        if active["rchar_bytes"] is not None:
+            assert sweep["rchar_bytes"] >= active["rchar_bytes"]
+            assert sweep["rchar_bytes_per_position"] == round(sweep["rchar_bytes"] / sweep["swept"])
 
     def _fail_second_reverse_write(self, monkeypatch):
         import mcp_server

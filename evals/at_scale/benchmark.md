@@ -2528,3 +2528,179 @@ found the two builds' graphs identical apart from `:ingestion/last-run-at`.
 | Code entities with no :introduced-by (#316) | 0 of 4463 code entities |
 | Commits: repo / walk / graph (#317) | 432 / 432 / 432; side 639 / 639 (ref `master`) |
 | Orphaned commit entities (#222 phase 5) | 0 of 1071 (ref `master`) |
+
+## Stage B correction sweep read cost (#400)
+
+MiniGraf 2.0.2 can perform a graph-sized read inside an ordinary sweep write.
+The probe calls the same `:modified-in` retract twice on a disposable graph.
+The first call runs against a short write-ahead log (WAL). The second call is
+the 1,000th write after a checkpoint and triggers the engine's automatic
+checkpoint. The WAL shrank before the second call returned. A stack showing
+`_retract` → `_db_execute` can therefore include native checkpoint work.
+A sample taken partway through a call needs a subsequent WAL observation to
+distinguish this case.
+
+To repeat the measurements on Linux, use the project environment with
+MiniGraf 2.0.2. The snapshot option copies a closed, checkpointed graph before
+opening it. Choose a scratch directory with room for the copy and its
+checkpoint.
+
+```sh
+python evals/at_scale/bench_sweep_read_cost.py --filler-facts 1000000 --scratch-dir .
+python evals/at_scale/bench_sweep_read_cost.py --snapshot /path/to/offline.graph --scratch-dir .
+```
+
+The table reports bytes returned to the writer thread by read syscalls,
+including page-cache hits. Reading the counter itself adds about 120 bytes
+per sample. The two synthetic fixtures hold marker history constant as
+unrelated data grows. The 584 MiB ingestion fixture retains the history of
+its frequently updated frontier and watermark entities.
+
+| Operation | 100 MiB synthetic | 584 MiB ingestion | 2.11 GiB synthetic |
+|---|---:|---:|---:|
+| Open graph | 105,001,074 | 612,216,949 | 2,261,536,896 |
+| `:modified-in` hit | 16,498 | 20,606 | 20,616 |
+| Provisional marker hit | 8,306 | 12,414 | 12,424 |
+| Retract `:modified-in` | 114 | 126 | 136 |
+| Select position with frontier reads | 114 | 10,252,414 | 136 |
+| Select position using planned bounds | 114 | 3,174,526 | 136 |
+| Update sweep watermark | 114 | 3,186,814 | 136 |
+| Explicit checkpoint | 128,852,082 | 1,034,899,582 | 2,890,940,552 |
+| Retract `:modified-in` at WAL threshold | 129,159,284 | 1,035,202,686 | 2,891,235,466 |
+
+On the 2.11 GiB fixture, the threshold retract took 7.83 seconds. Both point
+misses, reasserting `:modified-in`, confirming the provisional marker,
+inserting the rebirth triples and retracting `:introduced-by` each read only
+the 136-byte sampling overhead in this sequence. On the ingestion fixture,
+moving the frontier reads to sweep planning saved 7,077,888 bytes on each
+subsequent selection. The sweep still reads the persisted watermark.
+
+### ArangoDB replay
+
+Both builds ingested the first 128 first-parent commits of ArangoDB
+`origin/4.0` through `976ee6fdd1c782e19f25b15a11f9233e3b88be8a`, using two
+workers and `PYTHONHASHSEED=400`. Each completed 64 sweep positions. The
+table counts native calls on the writer thread while the sweep was running,
+after initial planning. The baseline was `45b8dc8`.
+
+| Measured during the sweep | Baseline | With this change |
+|---|---:|---:|
+| Repeated frontier queries | 128 | 0 |
+| Total bytes read by queries | 35,977,096 | 25,731,689 |
+| Writes to re-date structural facts | 2,496 | 1,364 |
+| Total graph writes | 6,924 | 5,792 |
+| Writes that triggered an automatic checkpoint | 3 | 2 |
+| Bytes read during those writes | 199,291,231 | 132,243,690 |
+| Explicit checkpoints that shrank the WAL | 6 | 6 |
+
+All 34,505 code fact and validity-window rows matched between the two builds.
+The write counts reflect batching independent structural facts. Checkpoint
+counts also depend on the timing of explicit checkpoints. On a separate
+replay before batching, four automatic checkpoints occurred inside
+`_re_date_structural_facts`.
+
+The available ArangoDB graph was 3 MiB with five ingested commits and
+no sweep watermark. The October graph and a stack from the reported pause
+were unavailable. These runs establish two sources of sweep reads. The
+cause and duration of the historical pauses remain unverified.
+
+### Short local reproduction
+
+The measurements below use the server at `b7a2fa3` unless a different
+release is specified.
+
+The `minigraf-python` repository at `23c0c79bf187a566318f4da634cda3fff3317e24`
+has 40 first-parent commits. This command sweeps 20 positions into a fresh
+temporary graph. It reads Git objects from the existing checkout.
+
+```sh
+PYTHONHASHSEED=400 MINIGRAF_INGEST_WORKERS=2 MINIGRAF_INGEST_CHECKPOINT_DUTY=0.0001 \
+  python evals/at_scale/bench_sweep_read_cost.py --repo ../minigraf-python --ref 23c0c79
+```
+
+The lower duty setting defers server-requested checkpoints so ordinary sweep
+traffic can reach MiniGraf's native WAL threshold on this small history. Two
+replays took 4.3 and 5.3 seconds. Both reported a `transact` inside
+`_re_date_structural_facts` after 16 completed positions. The graph was
+3,211,264 bytes and the write read 8,044,655 bytes. The WAL shrank during
+that call. With the default duty setting the same short history can finish
+without a graph-sized write.
+
+On the same checkout with the reduced duty and MiniGraf 2.0.2, server
+v0.8.0 had one graph-sized retract and v0.9.0 had two. All three occurred
+inside `_re_date_structural_facts` and shrank the WAL. Replaying each release
+with the default duty produced zero graph-sized queries or writes in those
+small runs.
+
+`graph_sized_reads` lists sweep queries and writes whose writer-thread
+`rchar` increased by at least the graph size during the call. Explicit
+checkpoint calls are outside this measurement. An empty list means no
+individual observed call crossed the threshold. These counters measure read
+volume. They cannot establish the order of file offsets or the cause of the
+October pause.
+
+With the default checkpoint duty, the local `temporal_reasoning` checkout
+also reproduced graph-sized writes at revision `45b8dc8`. The 458-commit
+replay took 283 seconds and swept 229 positions. Five writes crossed the
+threshold at five different positions. Three were retracts and two were
+transacts. The largest read 410,087,545 bytes on a 243,437,568-byte graph
+during structural re-dating, in 0.31 seconds. The WAL shrank on all five
+writes. No single sweep query reached the graph size in this run.
+
+```sh
+PYTHONHASHSEED=400 MINIGRAF_INGEST_WORKERS=2 \
+  python evals/at_scale/bench_sweep_read_cost.py --repo . --ref 45b8dc8
+```
+
+### Batching structural re-dates across a sweep position
+
+Previously each confirmed entity issued its own retract and transact. Stage B
+now groups independent structural facts from the same commit. Each write
+can include one child per parent for the `:contains` attribute. Siblings of
+one parent still need separate writes on MiniGraf 2.0.2. The server groups
+at most 64 facts in each new write and clears an entity's provisional marker
+only after the re-dating writes succeed.
+
+The baseline for the comparisons below is `b7a2fa3`. Both builds used
+MiniGraf 2.0.2, `PYTHONHASHSEED=400`, two workers and fresh graphs.
+
+With the default checkpoint duty, two back-to-back ingestions of this
+repository at `45b8dc8` swept the same 229 positions. This pair used the
+normal write path with timing at the sweep boundaries and no per-call I/O
+tracing. The byte counts are Linux `rchar`, including page-cache hits.
+
+| 458-commit replay | Baseline | Batched |
+|---|---:|---:|
+| Stage B writer reads | 9,452,637,720 bytes | 8,166,956,336 bytes |
+| Whole ingestion process reads, including finalization | 18,171,650,285 bytes | 16,879,356,722 bytes |
+| Stage B elapsed | 126.7 s | 119.9 s |
+| Whole ingestion elapsed | 283.3 s | 268.5 s |
+
+These elapsed times are one local pair. Explicit checkpoint timing depends
+on host load. The lower whole-run read count includes work performed after
+the sweep finishes.
+
+Two shorter replays also measured each native write and checkpoint. The
+40-commit Python binding fixture used the reduced checkpoint duty above.
+The 128-commit ArangoDB prefix used the default duty.
+
+| Fixture | Sweep writes before → after | Automatic checkpoints | Explicit checkpoints that shrank the WAL | Stage B writer reads |
+|---|---:|---:|---:|---:|
+| `minigraf-python` | 1,358 → 867 | 1 → 0 | 0 → 0 | 12,997,586 → 4,155,178 bytes |
+| ArangoDB prefix | 5,792 → 4,847 | 1 → 2 | 8 → 4 | 619,481,265 → 417,793,419 bytes |
+
+On the ArangoDB prefix, automatic and explicit checkpoints together fell
+from nine to six. An ordinary write can still trigger a graph-sized native
+checkpoint when the WAL reaches its threshold.
+
+After reopening the graphs, all code facts and their valid-time windows
+matched the baseline in each fixture. This covered 4,036 rows for
+`minigraf-python`, 34,505 for ArangoDB and 34,805 for this repository.
+The SQLite index also matched its own baseline on all three fixtures.
+A regression test interrupts a grouped re-date and retries it with two paths
+that normalize to the same entity.
+
+Running the original `--repo` probe on the final build returned an empty
+`graph_sized_reads` list for the 40-commit fixture. The 458-commit fixture
+reported one remaining retract that read 377,315,448 bytes on a
+224,145,408-byte graph and shrank the WAL.

@@ -104,6 +104,9 @@ class RunProgress:
         self._to_sweep: Optional[int] = None
         self._sweep_mono: Optional[float] = None
         self._sweep_last_at: Optional[str] = None
+        self._read_rchar: Optional[Callable[[], Optional[int]]] = None
+        self._rchar_start: Optional[int] = None
+        self._rchar_final: Optional[int] = None
         self.started_at = wall()
         self._started_mono = mono()
         self._last_progress_at: Optional[str] = None
@@ -166,6 +169,7 @@ class RunProgress:
         region_lo: Optional[int],
         start_pos: Optional[int],
         ceiling_pos: Optional[int],
+        *, read_rchar: Optional[Callable[[], Optional[int]]] = None,
     ) -> None:
         self._sweep_mono = self._mono()
         # Whatever an earlier run already swept of this region is confirmed:
@@ -174,6 +178,10 @@ class RunProgress:
             self._sweep_lo = region_lo
             self._sweep_through = start_pos - 1
         if reason == "selected":
+            if read_rchar is not None:
+                self._rchar_start = read_rchar()
+                if self._rchar_start is not None:
+                    self._read_rchar = read_rchar
             self._sweep_state = "running"
             self._to_sweep = ceiling_pos - start_pos + 1
             if self._sweep_lo is None:
@@ -199,7 +207,20 @@ class RunProgress:
         self._sweep_through = pos
         self._sweep_last_at = self._progressed()
 
+    def _sweep_read_bytes(self) -> Optional[int]:
+        if self._read_rchar is None or self._rchar_start is None:
+            return self._rchar_final
+        current = self._read_rchar()
+        if current is None or current < self._rchar_start:
+            return None
+        return current - self._rchar_start
+
+    def _finish_sweep_reads(self) -> None:
+        self._rchar_final = self._sweep_read_bytes()
+        self._read_rchar = None
+
     def sweep_ended(self, outcome: str) -> None:
+        self._finish_sweep_reads()
         if outcome in _SWEEP_END_STATES:
             # (#222 phase 4 fix wave, item 4): the post-loop shutdown check
             # in _run_ingestion's Stage B calls sweep_ended("stopped")
@@ -230,6 +251,7 @@ class RunProgress:
         if self._sweep_state == "waiting":
             self._sweep_state = "not-run"
         elif self._sweep_state == "running":
+            self._finish_sweep_reads()
             self._sweep_state = status
 
     # -- derived ------------------------------------------------------------
@@ -269,7 +291,12 @@ class RunProgress:
                 # ever changes, this branch needs widening to match.
                 d["skipped"] = s.skipped
             streams[_STREAM_NAMES[tag]] = d
+        rchar = self._sweep_read_bytes()
         streams["sweep"] = {
+            "rchar_bytes": rchar,
+            "rchar_bytes_per_position": (
+                round(rchar / self._swept) if self._swept and rchar is not None else None
+            ),
             "state": self._sweep_state, "swept": self._swept,
             "to_sweep": self._to_sweep, "blocked_reason": self._sweep_blocked,
             "rate_per_min": self._rate(self._swept, self._sweep_mono, now),

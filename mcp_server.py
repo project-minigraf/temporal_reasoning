@@ -9154,6 +9154,11 @@ def _entity_introduced_by_set_provisional(
     )
 
 
+# MiniGraf 2.0.2 has 16-bit pending fact slots and checkpoints after 1,000
+# WAL entries. Cap each grouped sweep entry at 64 facts (64,000 per 1,000).
+_SWEEP_WRITE_FACTS = 64
+
+
 def _re_date_structural_facts(
     db: Any,
     structural_triples: List[str],
@@ -9178,20 +9183,29 @@ def _re_date_structural_facts(
     _retract targets live rows regardless of their original valid_from, so
     this is a straight re-assert at the earlier timestamp.
 
-    :contains is retracted and transacted ONE TRIPLE PER CALL, on both
-    sides. Minigraf's EAVT pending index omits value bytes, so facts sharing
-    (entity, attribute, valid_from) in one call collapse to the last -- see
-    #222 phase 2b1, where this cost five of six containment edges on an
-    ordinary multi-entity file, permanently.
+    MiniGraf 2.x can collapse values sharing an (entity, attribute) pair
+    within a single write (#287). Put the nth occurrence of each pair in
+    the nth batch. This preserves the order of edits to each pair while
+    allowing different parents' containment edges to share a WAL entry.
     """
-    contains = [t for t in structural_triples if ":contains" in t]
-    other = [t for t in structural_triples if ":contains" not in t]
-    if other:
-        _retract(db, "[" + " ".join(other) + "]", index_con=index_con)
-        _transact(db, "[" + " ".join(other) + "]", new_ts_iso, index_con=index_con)
-    for triple in contains:
-        _retract(db, "[" + triple + "]", index_con=index_con)
-        _transact(db, "[" + triple + "]", new_ts_iso, index_con=index_con)
+    batches: List[List[str]] = []
+    occurrences: Dict[Tuple[str, str], int] = {}
+    for triple in structural_triples:
+        match = _FACTS_TRIPLE_PATTERN.fullmatch(triple)
+        if match is None or not match.group(1).startswith(":"):
+            batches = [[t] for t in structural_triples]
+            break
+        pair = match.group(1, 2)
+        batch_index = occurrences.get(pair, 0)
+        if batch_index == len(batches):
+            batches.append([])
+        batches[batch_index].append(triple)
+        occurrences[pair] = batch_index + 1
+    for batch in batches:
+        for start in range(0, len(batch), _SWEEP_WRITE_FACTS):
+            facts = "[" + " ".join(batch[start:start + _SWEEP_WRITE_FACTS]) + "]"
+            _retract(db, facts, index_con=index_con)
+            _transact(db, facts, new_ts_iso, index_con=index_con)
 
 
 def _forward_reconcile_provisional(
@@ -14589,6 +14603,18 @@ def _correction_sweep_next(
         return _SweepNext(None, "stale-bound", region_lo)  # frontier-high's :hi-hash is stale; nothing safe to do
     ceiling_pos = hash_to_pos[high_bounds[1]]
 
+    return _next_in_sweep_region(db, linearization, commit_metadata, hash_to_pos, region_lo, ceiling_pos)
+
+
+def _next_in_sweep_region(
+    db: Any,
+    linearization: List[str],
+    commit_metadata: List[Tuple[str, str, str, str]],
+    hash_to_pos: Dict[str, int],
+    region_lo: int,
+    ceiling_pos: int,
+) -> _SweepNext:
+    """Read the persisted watermark to select a position in a validated region."""
     through_hash = _correction_sweep_through_query(db)
     if through_hash is not None and through_hash in hash_to_pos:
         pos = hash_to_pos[through_hash] + 1
@@ -14636,18 +14662,10 @@ def _correction_sweep_select_position(
     doing a full sweep should build it once and pass it in instead to
     avoid rebuilding an N-entry map on every one of a full sweep's N calls.
 
-    fragmented, if omitted, is computed fresh via _intervals_read_extra(db)
-    -- two datalog queries. #325 review Finding 3: the Stage B driving loop
-    in _run_ingestion calls this function once per swept position, and
-    fragmentation cannot change within that loop (Stage B only starts once
-    completed_all is True, meaning the whole gap is claimed and the walk
-    that mints/merges interval entities has already finished for this run;
-    nothing in the Stage B loop body writes an interval fact), so that
-    driver computes it ONCE before the loop and passes it in on every call,
-    the same hash_to_pos idiom -- turning O(N) extra queries per sweep into
-    O(1). A caller that omits it (every direct test call, and any future
-    caller that cannot prove the no-mid-loop-mutation invariant for its own
-    situation) gets the always-correct, always-fresh read.
+    fragmented, when supplied, is a previously established fragmentation
+    result. Stage B validates the region once after Stage A finishes. Only
+    the sweep watermark moves while it holds the graph, so later selections
+    call _next_in_sweep_region directly (#400).
     """
     return _correction_sweep_next(
         db, linearization, commit_metadata, hash_to_pos, fragmented,
@@ -14763,6 +14781,19 @@ def _correction_sweep_apply(
     """
     commit_ident = f":commit/{commit_hash[:12]}"
     skipped_events = 0
+    pending: Dict[str, List[str]] = {}
+
+    def confirm_pending() -> None:
+        if pending:
+            structural = [triple for triples in pending.values() for triple in triples]
+            _re_date_structural_facts(db, structural, commit_ts_iso, index_con=index_con)
+            # A failed re-date leaves the markers intact. A retry selects
+            # case 1 again even if some of the structural writes landed.
+            idents = list(pending)
+            markers_per_write = _SWEEP_WRITE_FACTS // 3  # three facts per complete marker
+            for start in range(0, len(idents), markers_per_write):
+                _lineage_confirm_batch(db, idents[start:start + markers_per_write], index_con=index_con)
+            pending.clear()
 
     for status, _file_path, _extracted, precomputed, _old_path in file_results:
         if status not in ("A", "M"):
@@ -14787,11 +14818,6 @@ def _correction_sweep_apply(
         # were being read out of it.
         candidate_triples_by_ident = _forward_structural_triples_by_ident(precomputed)
 
-        # #233: _lineage_confirm was one retract per confirmed entity here,
-        # and retracts cost ~13ms against a transact's ~1ms. Collected per
-        # file and flushed once at the bottom of this same iteration, so a
-        # file's confirms are one call.
-        to_confirm: List[str] = []
         # Deduplicated: a file declaring one name twice within one category
         # -- a module-level constant reassigned, a function redefined, a
         # `self.` attribute reassigned in __init__ -- used to repeat an ident
@@ -14805,6 +14831,10 @@ def _correction_sweep_apply(
         # _CORRECTION_SWEEP_LOG_CAP first -- vary between process runs;
         # dict.fromkeys preserves first-seen order deterministically.
         for ident in dict.fromkeys(candidate_idents):
+            # Two paths can normalize to the same ident. The second visit
+            # must see the first one's confirmation before classifying it.
+            if ident in pending:
+                confirm_pending()
             introduced_by_values = set(_entity_introduced_by_values_query(db, ident))
 
             # #235 repair: collapse a corrupted multi-valued entity BEFORE the
@@ -14878,14 +14908,12 @@ def _correction_sweep_apply(
                     # Case 1: the provisional guess matches this commit --
                     # confirm. The :introduced-by fact itself is untouched,
                     # since its value was already correct.
-                    _re_date_structural_facts(
-                        db,
-                        [t for t in candidate_triples_by_ident[ident]
-                         if ":introduced-by" not in t],
-                        commit_ts_iso,
-                        index_con=index_con,
-                    )
-                    to_confirm.append(ident)
+                    pending[ident] = [t for t in candidate_triples_by_ident[ident]
+                                      if ":introduced-by" not in t]
+                    # Bound staging memory on large commits while allowing
+                    # edits from different files to share writes.
+                    if len(pending) >= 128:
+                        confirm_pending()
                 else:
                     # Case 2: guess points elsewhere, or an ambiguous
                     # (zero/2+) value count -- fail safe, leave untouched.
@@ -14924,7 +14952,7 @@ def _correction_sweep_apply(
                             file=sys.stderr,
                         )
 
-        _lineage_confirm_batch(db, to_confirm, index_con=index_con)
+    confirm_pending()
 
     if update_watermark:
         _correction_sweep_through_update(db, commit_hash, commit_ts_iso, index_con=index_con)
@@ -16524,8 +16552,7 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                     # that silently discarded every auto-memory write for the
                     # sweep's duration. The loop below is now an outer WINDOW
                     # loop that re-enters the lease each time round, so these
-                    # three are hoisted above it to survive across windows.
-                    sweep_fragmented = None
+                    # variables survive across windows.
                     nxt = None
                     sweep_done = False
                     # #372: parses the next commits while this one is
@@ -16559,22 +16586,6 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                             async with _db_lease_async_committing_index(
                                 loop, write_executor, index_con,
                             ) as db:
-                                if sweep_fragmented is None:
-                                    # #325 review Finding 3: computed ONCE, not inside
-                                    # the loop below. Stage B only starts once
-                                    # completed_all is True -- the whole gap is
-                                    # claimed and the walk that mints/merges interval
-                                    # entities has already finished for this run -- and
-                                    # nothing in this loop's body (select/extract/apply/
-                                    # lifecycle-apply/watermark-update/checkpoint)
-                                    # writes an interval fact, so fragmentation cannot
-                                    # change between iterations. Passing it in turns
-                                    # 2 extra datalog queries per swept commit into 2
-                                    # for the whole sweep, mirroring the hash_to_pos
-                                    # idiom just above.
-                                    sweep_fragmented = bool(await loop.run_in_executor(
-                                        write_executor, _intervals_read_extra, db,
-                                    ))
                                 if nxt is None:
                                     # #222 phase 4: the first call both PLANS the sweep
                                     # (to_sweep, or why it declines) and is the loop's
@@ -16582,10 +16593,12 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                                     nxt = await loop.run_in_executor(
                                         write_executor, _correction_sweep_next,
                                         db, linearization, commit_metadata, hash_to_pos,
-                                        sweep_fragmented,
                                     )
+                                    writer = await loop.run_in_executor(write_executor, threading.current_thread)
+                                    _ingest_progress["_sweep_writer_ident"] = writer.ident
                                     run_progress.sweep_planned(
                                         nxt.reason, nxt.region_lo, nxt.start_pos, nxt.ceiling_pos,
+                                        read_rchar=functools.partial(_thread_rchar, writer.native_id),
                                     )
                                     if nxt.selected is not None and nxt.start_pos > nxt.region_lo:
                                         # #393: resuming mid-region. A previous run's
@@ -16686,10 +16699,14 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                                         sweep_done = True
                                         break
                                     await asyncio.sleep(0)  # yield to event loop
+                                    # Stage A has stopped moving either frontier, and the
+                                    # run still holds the graph across window boundaries.
+                                    # Re-reading their full version histories here cost
+                                    # 7 MiB per position on a 584 MiB graph (#400).
                                     nxt = await loop.run_in_executor(
-                                        write_executor, _correction_sweep_next,
+                                        write_executor, _next_in_sweep_region,
                                         db, linearization, commit_metadata, hash_to_pos,
-                                        sweep_fragmented,
+                                        nxt.region_lo, nxt.ceiling_pos,
                                     )
 
                                     # #222 phase 5 item C: the ONLY safe place to end a
@@ -17000,6 +17017,30 @@ async def handle_minigraf_ingest_git(
     return {"ok": True, "job_id": "git-ingest", "message": f"Ingestion started for {repo}"}
 
 
+def _thread_rchar(tid: int) -> Optional[int]:
+    """Bytes returned by read syscalls on the ingestion writer, including cache hits."""
+    try:
+        with open(f"/proc/self/task/{tid}/io", encoding="ascii") as counters:
+            for line in counters:
+                if line.startswith("rchar:"):
+                    return int(line.partition(":")[2])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _sweep_writer_stack() -> List[str]:
+    """Sample server frames innermost first, without taking the graph lock."""
+    ident = _ingest_progress.get("_sweep_writer_ident")
+    frame = sys._current_frames().get(ident)
+    stack = []
+    while frame is not None:
+        if frame.f_globals is globals():
+            stack.append(f"{frame.f_code.co_name}:{frame.f_lineno}")
+        frame = frame.f_back
+    return stack
+
+
 def handle_minigraf_ingest_status() -> Dict[str, Any]:
     """Return current ingestion progress, augmented with graph-backed last-run info."""
     # Keys starting with "_" are in-process objects (#222 phase 4's "_run"),
@@ -17011,6 +17052,8 @@ def handle_minigraf_ingest_status() -> Dict[str, Any]:
     run = _ingest_progress.get("_run")
     if run is not None:
         result.update(run.snapshot())
+        sweep = result["streams"]["sweep"]
+        sweep["writer_stack"] = _sweep_writer_stack() if sweep["state"] == "running" else None
     # Staleness: a terminal error/skipped state can outlive the condition
     # that caused it (e.g. the orphaned holder it names has since died) —
     # re-check liveness on every poll instead of echoing a dead PID forever.
