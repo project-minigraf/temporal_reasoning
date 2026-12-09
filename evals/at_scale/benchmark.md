@@ -2528,3 +2528,78 @@ found the two builds' graphs identical apart from `:ingestion/last-run-at`.
 | Code entities with no :introduced-by (#316) | 0 of 4463 code entities |
 | Commits: repo / walk / graph (#317) | 432 / 432 / 432; side 639 / 639 (ref `master`) |
 | Orphaned commit entities (#222 phase 5) | 0 of 1071 (ref `master`) |
+
+## Stage B correction sweep read cost (#400)
+
+MiniGraf 2.0.2 can perform a graph-sized read inside an ordinary sweep write.
+The probe calls the same `:modified-in` retract twice on a disposable graph.
+The first call runs against a short write-ahead log (WAL). The second call is
+the 1,000th write after a checkpoint and triggers the engine's automatic
+checkpoint. The WAL shrank before the second call returned. A stack showing
+`_retract` → `_db_execute` can therefore include native checkpoint work.
+A sample taken partway through a call needs a subsequent WAL observation to
+distinguish this case.
+
+To repeat the measurements on Linux, use the project environment with
+MiniGraf 2.0.2. The snapshot option copies a closed, checkpointed graph before
+opening it. Choose a scratch directory with room for the copy and its
+checkpoint.
+
+```sh
+python evals/at_scale/bench_sweep_read_cost.py --filler-facts 1000000 --scratch-dir .
+python evals/at_scale/bench_sweep_read_cost.py --snapshot /path/to/offline.graph --scratch-dir .
+```
+
+The table reports bytes returned to the writer thread by read syscalls,
+including page-cache hits. Reading the counter itself adds about 120 bytes
+per sample. The two synthetic fixtures hold marker history constant as
+unrelated data grows. The 584 MiB ingestion fixture retains the history of
+its frequently updated frontier and watermark entities.
+
+| Operation | 100 MiB synthetic | 584 MiB ingestion | 2.11 GiB synthetic |
+|---|---:|---:|---:|
+| Open graph | 105,001,074 | 612,216,949 | 2,261,536,896 |
+| `:modified-in` hit | 16,498 | 20,606 | 20,616 |
+| Provisional marker hit | 8,306 | 12,414 | 12,424 |
+| Retract `:modified-in` | 114 | 126 | 136 |
+| Select position with frontier reads | 114 | 10,252,414 | 136 |
+| Select position using planned bounds | 114 | 3,174,526 | 136 |
+| Update sweep watermark | 114 | 3,186,814 | 136 |
+| Explicit checkpoint | 128,852,082 | 1,034,899,582 | 2,890,940,552 |
+| Retract `:modified-in` at WAL threshold | 129,159,284 | 1,035,202,686 | 2,891,235,466 |
+
+On the 2.11 GiB fixture, the threshold retract took 7.83 seconds. Both point
+misses, reasserting `:modified-in`, confirming the provisional marker,
+inserting the rebirth triples and retracting `:introduced-by` each read only
+the 136-byte sampling overhead in this sequence. On the ingestion fixture,
+moving the frontier reads to sweep planning saved 7,077,888 bytes on each
+subsequent selection. The sweep still reads the persisted watermark.
+
+### ArangoDB replay
+
+Both builds ingested the first 128 first-parent commits of ArangoDB
+`origin/4.0` through `976ee6fdd1c782e19f25b15a11f9233e3b88be8a`, using two
+workers and `PYTHONHASHSEED=400`. Each completed 64 sweep positions. The
+table counts native calls on the writer thread while the sweep was running,
+after initial planning. The baseline was `45b8dc8`.
+
+| Measured during the sweep | Baseline | With this change |
+|---|---:|---:|
+| Repeated frontier queries | 128 | 0 |
+| Total bytes read by queries | 35,977,096 | 25,731,689 |
+| Writes to re-date structural facts | 2,496 | 1,364 |
+| Total graph writes | 6,924 | 5,792 |
+| Writes that triggered an automatic checkpoint | 3 | 2 |
+| Bytes read during those writes | 199,291,231 | 132,243,690 |
+| Explicit checkpoints that shrank the WAL | 6 | 6 |
+
+All 34,505 code fact and validity-window rows matched between the two builds.
+The write counts reflect batching independent structural facts. Checkpoint
+counts also depend on the timing of explicit checkpoints. On a separate
+replay before batching, four automatic checkpoints occurred inside
+`_re_date_structural_facts`.
+
+The available ArangoDB graph was 3 MiB with five ingested commits and
+no sweep watermark. The October graph and a stack from the reported pause
+were unavailable. These runs establish two sources of sweep reads. The
+cause and duration of the historical pauses remain unverified.

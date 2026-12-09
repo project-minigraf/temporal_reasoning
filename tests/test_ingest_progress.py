@@ -138,6 +138,25 @@ class TestStreamStates:
 
 
 class TestSweep:
+    def test_read_volume_is_live_during_a_pause_and_frozen_at_exit(self):
+        rchar = 1000
+        model = RunProgress(_lin(5), 0, -1, 0, None)
+
+        def sweep():
+            return model.snapshot()["streams"]["sweep"]
+
+        assert sweep()["rchar_bytes"] is None
+        model.sweep_planned("selected", 0, 0, 4, read_rchar=lambda: rchar)
+        rchar += 800
+        assert sweep()["rchar_bytes"] == 800
+        assert sweep()["rchar_bytes_per_position"] is None
+        model.swept(0)
+        model.swept(1)
+        model.sweep_ended("aborted")
+        rchar += 1000
+        assert sweep()["rchar_bytes"] == 800
+        assert sweep()["rchar_bytes_per_position"] == 400
+
     def test_reason_table_covers_every_decline_reason(self):
         assert set(SWEEP_STATE_FOR_REASON) == {
             "no-frontier-high", "reached-ceiling", "gap-open",

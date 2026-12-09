@@ -25037,13 +25037,9 @@ class TestCorrectionSweepApply:
         multiple children of one module's :contains facts into a single
         _transact/_retract call.
 
-        _re_date_structural_facts makes one call per triple (#233). This caller
-        does not rely on that split: a child's own candidate-triples list carries exactly
-        its own containment edge, and module_candidate_triples carries none,
-        so _re_date_structural_facts is only ever handed 0 or 1 :contains
-        triple per call here regardless of the split. The constraint the
-        split guards against is real elsewhere (minigraf#287 / #222 phase
-        2b1), just not exercised by this test."""
+        Each child contributes its own containment edge here. The direct
+        sibling test exercises multiple values for one parent's :contains in
+        a single input to _re_date_structural_facts."""
         import mcp_server
         import frontier_registry
         repo = tmp_path / "repo"
@@ -25545,8 +25541,8 @@ class TestParseStreamRatio:
 
 class TestReDateStructuralFactsKeepsEverySiblingEdge:
     """#284 item 6 / minigraf#287: _re_date_structural_facts must write
-    one triple at a time to keep sibling edges from collapsing. No test
-    previously checked this.
+    sibling edges in separate calls to keep their shared parent and attribute
+    from collapsing them into a single value.
 
     minigraf#287 is still OPEN and reproduces identically on 1.2.3 and 2.0.0:
     facts sharing (entity, attribute, valid_from) in ONE transact collapse to
@@ -25564,6 +25560,35 @@ class TestReDateStructuralFactsKeepsEverySiblingEdge:
 
     Two siblings is the minimum that can collide, so this uses three.
     """
+
+    def test_independent_structural_facts_take_one_wal_entry_per_operation(self, real_db):
+        import mcp_server
+
+        triples = [
+            '[:field/token :description "token"]',
+            '[:module/auth :contains :field/token]',
+            '[:class/Session :contains :field/token]',
+        ]
+        old_ts = "2020-06-01T00:00:00Z"
+        new_ts = "2020-01-01T00:00:00Z"
+        for triple in triples:
+            mcp_server._transact(real_db, f"[{triple}]", old_ts)
+
+        def values_at(stamp):
+            raw = mcp_server._db_execute(
+                real_db,
+                f'(query [:find ?d ?m ?c :valid-at "{stamp}" :where '
+                '[:field/token :description ?d] [:module/auth :contains ?m] '
+                '[:class/Session :contains ?c]])',
+            )
+            return json.loads(raw)["results"]
+
+        assert values_at(new_ts) == []
+        with execute_spy() as calls:
+            mcp_server._re_date_structural_facts(real_db, triples, new_ts)
+        assert values_at(new_ts) == values_at(old_ts) == [["token", ":field/token", ":field/token"]]
+        assert sum(q.startswith("(retract ") for q in calls) == 1
+        assert sum(q.startswith("(transact ") for q in calls) == 1
 
     def test_every_sibling_contains_edge_survives_re_dating(self, real_db):
         import mcp_server
@@ -31206,7 +31231,8 @@ class TestCorrectionSweepNextReasons:
         import mcp_server
         import ingest_progress
 
-        source = inspect.getsource(mcp_server._correction_sweep_next)
+        source = (inspect.getsource(mcp_server._correction_sweep_next)
+                  + inspect.getsource(mcp_server._next_in_sweep_region))
         tree = ast.parse(source)
 
         reasons = set()
@@ -31321,6 +31347,48 @@ class TestIngestStatusPhase4E2E:
         assert all(s[0] == "sweeping" and s[1] == "running" for s in samples)
         sw = status["streams"]["sweep"]
         assert (sw["state"], sw["swept"], sw["to_sweep"]) == ("done", to_sweep, to_sweep)
+
+    def test_sweep_reuses_frontiers_and_status_can_sample_its_writer(self, tmp_path, monkeypatch):
+        from concurrent.futures import ThreadPoolExecutor
+        import mcp_server
+
+        monkeypatch.setenv("MINIGRAF_INGEST_WORKERS", "1")
+        repo = _phase4_linear_repo(tmp_path, 12)
+        seen = []
+        read_bounds = mcp_server._frontier_read_bounds
+
+        def record(db, ident):
+            if mcp_server._ingest_progress.get("phase") == "sweeping":
+                seen.append(ident)
+            return read_bounds(db, ident)
+
+        snapshots = []
+        read_watermark = mcp_server._correction_sweep_through_query
+
+        def sample(db):
+            run = mcp_server._ingest_progress.get("_run")
+            if not snapshots and run and run.snapshot()["streams"]["sweep"]["state"] == "running":
+                # Poll from a different thread while the writer is inside selection.
+                with ThreadPoolExecutor(max_workers=1) as poller:
+                    status = poller.submit(mcp_server.handle_minigraf_ingest_status).result(timeout=5)
+                snapshots.append(status["streams"]["sweep"])
+            return read_watermark(db)
+
+        monkeypatch.setattr(mcp_server, "_correction_sweep_through_query", sample)
+        monkeypatch.setattr(mcp_server, "_frontier_read_bounds", record)
+        status, commits = _phase4_run(repo, tmp_path / "g.graph", monkeypatch)
+        sweep = status["streams"]["sweep"]
+        assert status["status"] == "complete" and commits == 12
+        assert sweep["swept"] == sweep["to_sweep"] >= 4
+        # Stage B plans once. The final lineage fold independently checks high.
+        assert seen.count(mcp_server._FRONTIER_LOW_IDENT) == 1
+        assert seen.count(mcp_server._FRONTIER_HIGH_IDENT) == 2
+        (active,) = snapshots
+        assert any(frame.startswith("_next_in_sweep_region:") for frame in active["writer_stack"])
+        assert sweep["writer_stack"] is None
+        if active["rchar_bytes"] is not None:
+            assert sweep["rchar_bytes"] >= active["rchar_bytes"]
+            assert sweep["rchar_bytes_per_position"] == round(sweep["rchar_bytes"] / sweep["swept"])
 
     def _fail_second_reverse_write(self, monkeypatch):
         import mcp_server

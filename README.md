@@ -284,6 +284,16 @@ With the hooks in `hooks/claude-code.json` enabled, Claude Code loads matching m
 - **minigraf_ingest_git** — Ingest code structure from git history into the bi-temporal graph (background task)
 - **minigraf_ingest_status** — Poll a running git ingestion: this run's work (to_retire/retired), per-stream state and rate, and whether the graph is fully visible and lineage-confirmed; when idle, reports the last completed run's time and branch tip
 
+During a correction sweep, `streams.sweep.rchar_bytes` counts bytes read by the
+ingestion writer thread since sweep selection, including page-cache reads from
+the graph and other files. `rchar_bytes_per_position` divides that total by
+the number of completed positions. The total updates during a pause. The
+average is null until the first position finishes, and both counters are null
+when Linux thread I/O accounting is unavailable. `writer_stack` samples the
+writer's server functions and line numbers, innermost first. An empty list
+means the sample caught it outside server code. The stack is null once the
+sweep ends, and the byte counters retain their final values.
+
 ## Query Examples
 
 Passed as the `datalog` argument to `minigraf_query`.
