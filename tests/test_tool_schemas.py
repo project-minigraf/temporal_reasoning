@@ -129,10 +129,13 @@ class TestSkillManifest:
     def test_minigraf_requirement_matches_pyproject(self):
         """`pyproject.toml` is canonical for the dependency spec. install.py's
         `_MINIGRAF_SPEC` already mirrors it; this is the third copy."""
+        import install
+
         with open(os.path.join(REPO_ROOT, "pyproject.toml")) as f:
-            spec = re.search(r'"minigraf(>=[^"]+)"', f.read())
+            spec = re.search(r'^\s*"minigraf(==[^"]+)"', f.read(), re.MULTILINE)
         assert spec, "pyproject.toml has no pinned minigraf dependency"
         assert _load("skill.json")["requires"]["minigraf"] == spec.group(1)
+        assert install._MINIGRAF_SPEC == "minigraf" + spec.group(1)
 
     def test_description_matches_the_plugin(self):
         assert _load("skill.json")["description"] == _load(

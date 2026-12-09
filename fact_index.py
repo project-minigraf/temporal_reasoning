@@ -327,7 +327,8 @@ def insert_facts(
     that exact row was new (executemany's rowcount is not per-row reliable
     across sqlite3 driver versions). A distinct valid_from for the same
     (entity, attribute, value) is deliberately NOT deduped -- it's a
-    genuinely distinct fact, mirroring minigraf's own graph semantics.
+    distinct indexed window. record_assertions removes superseded open rows
+    when applying a new MiniGraf transaction.
 
     The dedup row's rowid is assigned explicitly as the facts_fts rowid
     (#236), making the two tables' rowids the same number by construction --
@@ -367,11 +368,14 @@ def insert_facts(
 def delete_facts(
     con: sqlite3.Connection,
     triples: Sequence[Tuple[str, str, str, Optional[str], Optional[str]]],
+    *,
+    keep_asserted_window: bool = False,
 ) -> None:
     """Delete matching CURRENT rows from facts_fts (valid_to IS NULL only).
     Does not commit -- see insert_facts. Historical rows for the same
     (entity, attribute, value) from an earlier lifecycle are never touched
-    by a retract -- only the live, open-ended assertion is removed.
+    by a retract -- only the live, open-ended assertion is removed. When
+    recording an assertion, keep its own open row (including its FTS rowid).
 
     Seeks facts_dedup for the rowid and then deletes facts_fts BY that rowid
     (#236). The obvious equality DELETE against facts_fts costs O(index size)
@@ -417,19 +421,29 @@ def delete_facts(
     """
     if not triples:
         return
-    for entity, attribute, value, _valid_from, _valid_to in triples:
+    for entity, attribute, value, valid_from, valid_to in triples:
+        keep_from = (valid_from or "") if keep_asserted_window and valid_to is None else None
         rowids = [
-            row[0] for row in con.execute(
-                "SELECT rowid FROM facts_dedup WHERE entity = ? AND attribute = ? "
+            rowid for rowid, start in con.execute(
+                "SELECT rowid, valid_from FROM facts_dedup WHERE entity = ? AND attribute = ? "
                 "AND value = ? AND valid_to = ''",
                 (entity, attribute, value),
-            )
+            ) if start != keep_from
         ]
         if not rowids:
             continue
         params = [(rowid,) for rowid in rowids]
         con.executemany("DELETE FROM facts_fts WHERE rowid = ?", params)
         con.executemany("DELETE FROM facts_dedup WHERE rowid = ?", params)
+
+
+def record_assertions(
+    con: sqlite3.Connection,
+    triples: Sequence[Tuple[str, str, str, Optional[str], Optional[str]]],
+) -> None:
+    """Replace superseded live rows and index the newly asserted window together."""
+    insert_facts(con, triples)
+    delete_facts(con, triples, keep_asserted_window=True)
 
 
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")

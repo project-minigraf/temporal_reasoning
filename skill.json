@@ -15,7 +15,7 @@
     "tools/transact.json"
   ],
   "requires": {
-    "minigraf": ">=2.0.2,<3.0.0"
+    "minigraf": "==3.0.0a0"
   },
   "languages": [
     "python"

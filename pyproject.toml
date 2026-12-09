@@ -31,56 +31,9 @@ classifiers = [
 ]
 
 dependencies = [
-    # Floor is a correctness requirement, not a preference. Before the
-    # project-minigraf/minigraf#304 fix, FileLock::acquire treated a lock held
-    # by our own PID as stale and opened anyway, so a second handle on one file
-    # was created silently. Two handles each cache their own page_count and
-    # corrupt each other -- the flaky "Page N out of bounds" of #251/#253.
-    # mcp_server reaches that state through normal operation, so an older
-    # minigraf here means silent graph corruption under concurrent load. That
-    # fix shipped in 1.2.2 and is present in every release since.
-    #
-    # Raised to 2.0.0 in #284 item 6, after the whole tier was re-verified
-    # against a real 2.0.0 build rather than reasoned about:
-    #   * Suite green on BOTH versions (1599 passed each). The four sidecar
-    #     tests that blocked this were rewritten in #293 to assert exclusivity
-    #     against the OS instead of a `.graph.lock` file that 2.0.0 does not
-    #     write -- and nine more assertions had silently become TAUTOLOGIES
-    #     under kernel locking, which the file-based form could not have caught.
-    #   * The #108 ingestion pre-check, which 2.0.0 silently turned into a
-    #     no-op, was rebuilt on a portable ownership hint (#292).
-    #   * Every minigraf error string we match was audited against v2.0.0
-    #     source (#296).
-    #   * At-scale benchmark on both: wall clock within 1.5%, checkpoint
-    #     accounting identical, query correctness identical (#294).
-    #
-    # The last stated blocker, project-minigraf/minigraf#287 (batching facts
-    # that share entity+attribute loses all but one), is still OPEN -- and is
-    # NOT a reason to hold the cap, because it is VERSION-INVARIANT. Measured:
-    # it reproduces identically on 1.2.3 and 2.0.0, and this repo's per-fact
-    # transact workaround neutralises it identically on both. #83's other two
-    # gates (minigraf#297, #298) are CLOSED upstream.
-    #
-    # Capped below 3.0 deliberately. Upstream's 3.0.0 milestone is format v8 +
-    # window completeness + FFI expansion; a major bump must be a decision, not
-    # a resolver outcome. That is the whole lesson of this cap's own history:
-    # with no upper bound, CI silently resolved 2.0.0 the day it shipped and
-    # ran red for days before anyone connected the two (#286).
-    #
-    # Raised to 2.0.2 in #239, conditional on a same-batch A/B that held:
-    # full-history ingestion of this repo under twin venvs differing only in
-    # minigraf, interleaved 2.0.0/2.0.2/2.0.0/2.0.2, wrote IDENTICAL graphs
-    # (facts, entities, commits; fact_audit divergence 0 in all four) and both
-    # 2.0.2 runs beat both 2.0.0 runs on wall clock. Point-query time fell
-    # ~45% (minigraf #380). Two #336 residuals are gone on 2.0.2 as well:
-    # same-transaction multi-valued facts now read identically through AEVT
-    # and EAVT (#380 dropped a value-blind dedup), and tests pin that. Only a
-    # partial fix for #287: batched same-transaction values now survive a
-    # checkpoint, but still collapse in the PENDING index before one, which is
-    # what ingestion reads mid-run -- so the one-per-call workaround stands.
-    # FORMAT_VERSION is still 7 at v2.0.2; format v8 is v3.0.0 only.
-    # evals/at_scale/results/239-minigraf-2.0.2-ab.json.
-    "minigraf>=2.0.2,<3.0.0",
+    # Pin the tested alpha. Its first writable open upgrades a v2 graph to
+    # format v8; adopting a later prerelease should be an explicit decision.
+    "minigraf==3.0.0a0",
     # Capped below 2.0: mcp 2.0.0 removed Server.list_tools, which
     # mcp_server.py registers its handlers through. With the bound open, CI
     # resolved 2.0.0 and every test that imports mcp_server errored at import

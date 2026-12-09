@@ -10,7 +10,6 @@ thing -- see test_verify_mode_catches_a_stale_entry, which is what proves that.
 import asyncio
 import json
 import os
-import struct
 import subprocess
 import sys
 import threading
@@ -239,39 +238,15 @@ class TestAcrossHandles:
         assert _stats()["misses"] == before["misses"] + 1
         assert _stats()["hits"] == before["hits"]
 
-    def test_an_unrecognised_header_clears_the_cache(self, graph, monkeypatch):
+    def test_a_replacement_file_with_the_same_tx_count_clears_the_cache(self, graph):
         _write("[[:function/f :introduced-by :commit/c1]]")
         _read(":function/f")
-        monkeypatch.setattr(m, "_GRAPH_HEADER_FORMAT_VERSION", 999)
+        other = graph.with_name("replacement.graph")
+        _foreign(other, "db.execute('(transact [[:function/f :introduced-by :commit/c2]])')")
+        os.replace(other, graph)
         before = _stats()
-        _read(":function/f")
+        assert _read(":function/f") == [":commit/c2"]
         assert _stats()["misses"] == before["misses"] + 1
-
-
-class TestGraphStamp:
-    def test_stamp_reads_the_v7_header(self, graph):
-        _write("[[:function/f :introduced-by :commit/c1]]")
-        stamp = m._graph_stamp(str(graph))
-        raw = open(graph, "rb").read(32)
-        assert raw[:4] == b"MGRF"
-        assert stamp == (struct.unpack_from("<Q", raw, 24)[0], None)
-        assert stamp[0] >= 1
-
-    def test_stamp_moves_on_a_foreign_write_and_not_on_a_read(self, graph):
-        """Pins the minigraf behaviour the whole cross-handle design rests on."""
-        _write("[[:function/f :introduced-by :commit/c1]]")
-        s0 = m._graph_stamp(str(graph))
-        _foreign(graph, "db.execute('(query [:find ?c :where [?e :introduced-by ?c]])')\n")
-        assert m._graph_stamp(str(graph)) == s0
-        _foreign(graph, "db.execute('(retract [[:function/f :introduced-by :commit/c1]])')\n")
-        s1 = m._graph_stamp(str(graph))
-        assert s1 != s0 and s1[0] > s0[0]
-
-    def test_stamp_is_none_for_a_missing_or_foreign_file(self, tmp_path):
-        assert m._graph_stamp(str(tmp_path / "absent.graph")) is None
-        junk = tmp_path / "junk.graph"
-        junk.write_bytes(b"NOPE" + b"\0" * 60)
-        assert m._graph_stamp(str(junk)) is None
 
 
 class TestFillIsAtomicWithWrites:

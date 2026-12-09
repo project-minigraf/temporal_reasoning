@@ -18,7 +18,7 @@ There is no `minigraf` CLI on `PATH`, and no `minigraf.py` wrapper in this repo.
 
 ## Dependencies
 
-- **minigraf >= 2.0.0, < 3.0.0** — pip-installed by `install.py` into the project venv. `pyproject.toml` is canonical; `install.py` (`_MINIGRAF_SPEC`) and `skill.json` mirror it. The upper bound is deliberate: with no cap, CI silently resolved 2.0.0 the day it shipped (#286). A major bump must be a decision, not a resolver outcome.
+- **minigraf == 3.0.0a0** — the installer pins this v3 prerelease in the project venv. `pyproject.toml` is canonical, and `install.py` and `skill.json` mirror the pin.
 - **mcp >= 1.27.0, < 2.0.0** — capped until `mcp_server.py` migrates off the `@server.list_tools()` handler API.
 - **Python 3.10+**
 

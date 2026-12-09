@@ -9,6 +9,7 @@ the whole subject is what the two storage engines disagree about.
 
 import shutil
 import sqlite3
+import struct
 
 import pytest
 
@@ -48,27 +49,27 @@ def _bind(graph_path):
     mcp_server.open_db(str(graph_path))
 
 
-def _garble(graph_path, index_path, dest_dir, page):
-    """Copy the pair into dest_dir and overwrite one page with 0xff."""
+def _lose_last_checkpoint(graph_path, index_path, dest_dir):
+    """Damage the newer v8 meta page so the copy recovers the older checkpoint."""
     dest_dir.mkdir(parents=True, exist_ok=True)
     graph = dest_dir / graph_path.name
     index = dest_dir / index_path.name
     shutil.copyfile(graph_path, graph)
     shutil.copyfile(index_path, index)
     with open(graph, "r+b") as f:
-        f.seek(page * PAGE_SIZE)
+        pages = [f.read(PAGE_SIZE), f.read(PAGE_SIZE)]
+        assert all(page[:12] == b"MGRF\x08\x00\x00\x00META" for page in pages)
+        generations = [struct.unpack_from("<Q", page, 16)[0] for page in pages]
+        newest = generations.index(max(generations))
+        assert generations[newest] == generations[1 - newest] + 1
+        f.seek(newest * PAGE_SIZE)
         f.write(b"\xff" * PAGE_SIZE)
     return graph, index
 
 
 @pytest.fixture
 def graph_pair(tmp_path, monkeypatch):
-    """A graph with enough entities to spread across many pages.
-
-    30 is not arbitrary: a sweep of every page of a 300-entity graph found
-    each entity's facts on its own page, so a graph this size guarantees the
-    garbled page below lands on real data rather than on free space.
-    """
+    """Multiple checkpoints so the older v8 meta page has fewer facts."""
     facts = [
         f'[[:decision/d{i} :description "value number {i} with text to fill the page"]]'
         for i in range(30)
@@ -212,6 +213,14 @@ class TestBooleanFactsAreAudited:
         assert result["missing_from_graph"] == 0
         assert result["divergence"] == 0
 
+    def test_rebuilt_index_preserves_boolean_spelling(self, boolean_graph):
+        import mcp_server
+
+        graph, index = boolean_graph
+        _bind(graph)
+        mcp_server._rebuild_index_from_graph()
+        assert audit_graph_against_index(str(index))["divergence"] == 0
+
     def test_the_exclusion_key_is_gone_not_merely_zero(self, boolean_graph):
         """A key reporting 0 forever would read as a covered case. #303 says
         delete it, not widen it."""
@@ -289,12 +298,12 @@ class TestBooleanFactsAreAudited:
         mcp_server._reset_db_state()
 
 
-class TestGarbledPage:
+class TestDamagedCheckpoint:
     """#302's actual failure: a graph that quietly stops producing facts."""
 
-    def test_a_garbled_fact_page_is_detected(self, graph_pair, tmp_path):
+    def test_a_lost_checkpoint_is_detected(self, graph_pair, tmp_path):
         graph_path, index_path = graph_pair
-        graph, index = _garble(graph_path, index_path, tmp_path / "corrupt", page=1)
+        graph, index = _lose_last_checkpoint(graph_path, index_path, tmp_path / "corrupt")
         _bind(graph)
         result = audit_graph_against_index(str(index))
         assert result["missing_from_graph"] > 0, result
@@ -309,7 +318,7 @@ class TestGarbledPage:
         _bind(graph_path)
         before = audit_graph_against_index(str(index_path))
 
-        graph, index = _garble(graph_path, index_path, tmp_path / "corrupt", page=1)
+        graph, index = _lose_last_checkpoint(graph_path, index_path, tmp_path / "corrupt")
         _bind(graph)
         after = audit_graph_against_index(str(index))
 
@@ -321,7 +330,7 @@ class TestGarbledPage:
         that the audit catches produces no #251 signature, so the tier's only
         other detector reads it as a clean run."""
         graph_path, index_path = graph_pair
-        graph, index = _garble(graph_path, index_path, tmp_path / "corrupt", page=1)
+        graph, index = _lose_last_checkpoint(graph_path, index_path, tmp_path / "corrupt")
         _bind(graph)
         with tee_stderr() as captured:
             result = audit_graph_against_index(str(index))

@@ -22,115 +22,85 @@ from minigraf import MiniGrafDb
 
 import mcp_server
 
-# minigraf v2.0.0 on-disk layout: src/storage/mod.rs FileHeader (v7) and
-# src/storage/btree_v6.rs page types. _keep_rightmost_leaf asserts each fact it
-# uses, so a format change fails there loudly instead of writing garbage.
+# MiniGraf format v8 (src/storage/meta.rs and node.rs). Only the test
+# fixtures use these offsets. Production opens graphs through the binding.
 _PAGE_SIZE = 4096
-_PAGE_TYPE_LEAF = 0x21
-_PAGE_TYPE_INTERNAL = 0x22
-_HEADER_LEN = 84
-_EAVT_ROOT_OFFSET = 32
-_AEVT_ROOT_OFFSET = 40
-_HEADER_CHECKSUM_OFFSET = 80
+_EAVT_ROOT_OFFSET = 48
+_AEVT_ROOT_OFFSET = 56
 
 
-def _keep_rightmost_leaf(graph_path, root_offset):
-    """Point one index's root at that tree's rightmost leaf, so the index keeps
-    only that leaf's entries while every fact page stays intact.
-
-    minigraf accepts the result: index_checksum covers pages 1..page_count, not
-    the header page, so open() still trusts the on-disk indexes instead of
-    rebuilding them from facts. Measured on the EAVT side: 400 entities visible
-    through AEVT, 20 through EAVT, no error on open.
-    """
-    with open(graph_path, "r+b") as f:
-        header = bytearray(f.read(_HEADER_LEN))
-        assert bytes(header[:4]) == b"MGRF"
-        assert struct.unpack_from("<I", header, 4)[0] == 7, (
-            "minigraf header layout changed; re-derive _keep_rightmost_leaf"
-        )
-        page_id = struct.unpack_from("<Q", header, root_offset)[0]
-        f.seek(page_id * _PAGE_SIZE)
-        page = f.read(_PAGE_SIZE)
-        assert page[0] == _PAGE_TYPE_INTERNAL, (
-            "index root is already a leaf: the graph is too small to damage"
-        )
-        while page[0] == _PAGE_TYPE_INTERNAL:
-            page_id = struct.unpack_from("<Q", page, 4)[0]  # rightmost_child
-            f.seek(page_id * _PAGE_SIZE)
-            page = f.read(_PAGE_SIZE)
-        assert page[0] == _PAGE_TYPE_LEAF
-        struct.pack_into("<Q", header, root_offset, page_id)
-        struct.pack_into(
-            "<I", header, _HEADER_CHECKSUM_OFFSET,
-            zlib.crc32(bytes(header[:_HEADER_CHECKSUM_OFFSET])),
-        )
-        f.seek(0)
-        f.write(header)
+def _latest_meta(f):
+    """v8 alternates two checksummed meta pages; take the newest generation."""
+    slots = []
+    for slot in range(2):
+        page = bytearray(f.read(_PAGE_SIZE))
+        if page[:12] == b"MGRF\x08\x00\x00\x00META":
+            crc, = struct.unpack_from("<I", page, 12)
+            struct.pack_into("<I", page, 12, 0)
+            assert zlib.crc32(page) == crc
+            generation, = struct.unpack_from("<Q", page, 16)
+            slots.append((generation, slot, page))
+    assert slots, "expected a v8 fixture"
+    _, slot, page = max(slots)
+    return slot, page
 
 
-def _eavt_leaf_chain(graph_path, root_offset):
-    """Page ids of one index's leaves, left to right: first child (offset 12
-    of an internal page) down to the leftmost leaf, then next_leaf (offset 4
-    of a leaf, 0 = last)."""
+def _index_leaves(graph_path, root_offset):
+    """Walk the fixture's v8 tree in key order (v8 leaves have no sibling link)."""
     with open(graph_path, "rb") as f:
-        header = f.read(_HEADER_LEN)
-        assert bytes(header[:4]) == b"MGRF"
-        assert struct.unpack_from("<I", header, 4)[0] == 7, (
-            "minigraf header layout changed; re-derive _eavt_leaf_chain"
-        )
-        page_id = struct.unpack_from("<Q", header, root_offset)[0]
-        f.seek(page_id * _PAGE_SIZE)
-        page = f.read(_PAGE_SIZE)
-        assert page[0] == _PAGE_TYPE_INTERNAL, (
-            "index root is already a leaf: the graph is too small to damage"
-        )
-        while page[0] == _PAGE_TYPE_INTERNAL:
-            page_id = struct.unpack_from("<Q", page, 12)[0]
+        _, meta = _latest_meta(f)
+        root, = struct.unpack_from("<Q", meta, root_offset)
+
+        def walk(page_id):
             f.seek(page_id * _PAGE_SIZE)
             page = f.read(_PAGE_SIZE)
-        chain = []
-        while True:
-            assert page[0] == _PAGE_TYPE_LEAF
-            chain.append(page_id)
-            page_id = struct.unpack_from("<Q", page, 4)[0]
-            if page_id == 0:
-                return chain
-            f.seek(page_id * _PAGE_SIZE)
-            page = f.read(_PAGE_SIZE)
+            if page[0] == 0x61:
+                return [page_id]
+            assert page[0] == 0x62
+            count, = struct.unpack_from("<H", page, 2)
+            leaves = []
+            for offset in struct.unpack_from(f"<{count}H", page, _PAGE_SIZE - 2 * count):
+                # A v8 separator entry is a LEB128 length, key bytes, then child id.
+                length = shift = 0
+                while True:
+                    byte = page[offset]
+                    offset += 1
+                    length |= (byte & 127) << shift
+                    if byte < 128:
+                        break
+                    shift += 7
+                child, = struct.unpack_from("<Q", page, offset + length)
+                leaves.extend(walk(child))
+            rightmost, = struct.unpack_from("<Q", page, 24)
+            return leaves + walk(rightmost)
+
+        leaves = walk(root)
+        assert len(leaves) > 1, "fixture must span multiple leaves"
+        return leaves
 
 
 def _point_root_at(graph_path, root_offset, page_id):
     with open(graph_path, "r+b") as f:
-        header = bytearray(f.read(_HEADER_LEN))
-        struct.pack_into("<Q", header, root_offset, page_id)
-        struct.pack_into(
-            "<I", header, _HEADER_CHECKSUM_OFFSET,
-            zlib.crc32(bytes(header[:_HEADER_CHECKSUM_OFFSET])),
-        )
-        f.seek(0)
-        f.write(header)
+        slot, meta = _latest_meta(f)
+        struct.pack_into("<Q", meta, root_offset, page_id)
+        struct.pack_into("<I", meta, 12, zlib.crc32(meta))
+        f.seek(slot * _PAGE_SIZE)
+        f.write(meta)
+
+
+def _keep_rightmost_leaf(graph_path, root_offset):
+    _point_root_at(graph_path, root_offset, _index_leaves(graph_path, root_offset)[-1])
 
 
 def _keep_the_leaf_where(graph_path, root_offset, shape_holds):
-    """_keep_rightmost_leaf, but keeping the rightmost leaf whose single-leaf
-    index makes `shape_holds(db)` true, found by trying each leaf on a copy.
+    """Try individual leaves on a copy until the requested reads survive.
 
-    Which leaf an entity's entries land in is not a property of the graph's
-    content: minigraf 2.0.2's save() copies untouched leaves and repacks only
-    those receiving new entries (#315), so leaf boundaries depend on how many
-    checkpoints the writes were split across -- and ingestion's checkpoints
-    are clock-gated (_CheckpointPolicy). Since #379 a run no longer
-    checkpoints on every lease drop, and slower CI runners produced layouts
-    where the rightmost leaf held only :ingestion/last-run-at, then (choosing
-    the last leaf holding the watermark's UUID) one holding the watermark's
-    other attributes but not :hash. Searching for the shape the caller needs
-    removes the layout assumption entirely; the caller still asserts that
-    shape, as its positive control.
+    Leaf boundaries depend on checkpoint history. Check the observable
+    precondition before using the chosen leaf in the actual fixture.
     """
     import shutil
     probe = str(graph_path) + ".leafprobe"
-    for page_id in reversed(_eavt_leaf_chain(graph_path, root_offset)):
+    for page_id in reversed(_index_leaves(graph_path, root_offset)):
         shutil.copyfile(graph_path, probe)
         _point_root_at(probe, root_offset, page_id)
         db = MiniGrafDb.open(probe)
@@ -413,15 +383,14 @@ class TestGraphIndexCrossCheck:
         sample would still pass them. Here only sampled entities are damaged.
         """
         graph = tmp_path / "g.graph"
-        lowest_fixed = min(
-            _entity_uuid(ident)
-            for ident in mcp_server._index_cross_check_fixed_idents()
-        )
-        # Every filler sorts below every fixed ident in EAVT, so the kept
-        # rightmost leaf holds the control entities' facts, not the fillers'.
-        fillers = _filler_idents(400, keep=lambda u: u < lowest_fixed)
+        fillers = _filler_idents(400)
         _write_facts(graph, _CONTROL_FACTS + _filler_facts(fillers))
-        _keep_rightmost_leaf(graph, _EAVT_ROOT_OFFSET)
+        _keep_the_leaf_where(
+            graph, _EAVT_ROOT_OFFSET,
+            lambda db: all(_eavt_types(db, ident) for ident in (
+                ":ingestion/format-version", ":ingestion/watermark", ":ingestion/frontier-low",
+            )),
+        )
         db = MiniGrafDb.open(str(graph))
         # Precondition, through keyword-literal EAVT reads: every control
         # ident that has facts still reads intact...
@@ -578,13 +547,12 @@ class TestIndexCrossCheckAtRunStart:
         _graph_format_version_verify blame the #263 ident rule. Running the
         cross-check first is what names the real cause."""
         graph = tmp_path / "memory.graph"
+        # v8 assigns internal entity IDs as entities appear. Allocate the
+        # watermark, then enough intervening entities to put the genuine
+        # ingestion format stamp on a different EAVT leaf.
+        _write_facts(graph, ['[:ingestion/watermark :description "watermark"]'])
+        _write_facts(graph, _filler_facts(_filler_idents(400)))
         assert (await _ingest(repo, graph))["status"] == "complete"
-        watermark = _entity_uuid(":ingestion/watermark")
-        # Filler strictly below the watermark's UUID, so the watermark's own
-        # facts are the highest EAVT keys and land in the kept leaf.
-        _write_facts(
-            graph, _filler_facts(_filler_idents(400, keep=lambda u: u < watermark))
-        )
         _keep_the_leaf_where(
             graph, _EAVT_ROOT_OFFSET,
             lambda db: mcp_server._watermark_query(db) is not None

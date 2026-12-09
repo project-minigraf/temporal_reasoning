@@ -193,4 +193,4 @@ The bi-temporal model partially addresses (2): wrong facts can be retracted with
 
 Published as a GitHub-hosted Claude Code plugin. Users add the repo to `extraKnownMarketplaces` in `settings.json` — see README for instructions.
 
-`install.py` installs the `minigraf` Python package via pip (`>=2.0.0,<3.0.0`; `pyproject.toml` is canonical and `install.py`'s `_MINIGRAF_SPEC` mirrors it). Rust/`cargo` is not required. Supported platforms: Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64, Windows.
+`install.py` installs the `minigraf` Python package via pip (`==3.0.0a0`; `pyproject.toml` is canonical and `install.py`'s `_MINIGRAF_SPEC` mirrors it). Rust/`cargo` is not required. Supported platforms: Linux x86_64, Linux aarch64, macOS arm64, macOS x86_64, Windows.
