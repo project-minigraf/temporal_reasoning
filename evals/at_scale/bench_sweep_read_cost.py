@@ -2,15 +2,19 @@
 
     python evals/at_scale/bench_sweep_read_cost.py --filler-facts 1000000
     python evals/at_scale/bench_sweep_read_cost.py --snapshot offline.graph
+    python evals/at_scale/bench_sweep_read_cost.py --repo /path/to/repo --ref HEAD
 
 The synthetic run holds marker history constant as unrelated data grows.
 An offline ingestion snapshot preserves real frontier and watermark histories.
-Both runs write only to a temporary graph and index under --scratch-dir.
+The repo run ingests the given Git ref and reports individual sweep queries
+and writes that read at least the pre-call graph size. All modes write to a
+temporary graph and index under --scratch-dir.
 The open control includes MiniGraf 2.x checksum verification. rchar includes
 page-cache hits and a small read of /proc itself. A shrinking WAL across a
 write indicates a native checkpoint within that call.
 """
 import argparse
+import asyncio
 from importlib.metadata import version
 import json
 import os
@@ -26,6 +30,54 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from minigraf import MiniGrafDb
 import mcp_server as server
+
+
+def replay(repo, ref, graph):
+    os.environ["MINIGRAF_GRAPH_PATH"] = str(graph)
+    wal = Path(str(graph) + ".wal")
+    events = []
+    execute = server._db_execute
+
+    def observe(db, datalog):
+        run = server._ingest_progress.get("_run")
+        if run is None or run._sweep_state != "running":
+            return execute(db, datalog)
+        size = graph.stat().st_size
+        wal_before = wal.stat().st_size if wal.exists() else 0
+        tid = threading.get_native_id()
+        before = server._thread_rchar(tid)
+        if before is None:
+            raise RuntimeError("the replay requires Linux thread I/O accounting")
+        started = time.perf_counter()
+        result = execute(db, datalog)
+        seconds = time.perf_counter() - started
+        read = server._thread_rchar(tid) - before
+        if size and read >= size:
+            wal_after = wal.stat().st_size if wal.exists() else 0
+            caller = []
+            frame = sys._getframe(1)
+            while frame is not None and frame.f_globals is vars(server):
+                caller.append(f"{frame.f_code.co_name}:{frame.f_lineno}")
+                frame = frame.f_back
+            events.append(dict(operation=datalog.partition(" ")[0].lstrip("("),
+                               completed_positions=run._swept, graph_bytes=size,
+                               rchar_bytes=read, seconds=seconds, wal_shrank=wal_after < wal_before,
+                               caller=caller))
+        return result
+
+    server._db_execute = observe
+    started = time.perf_counter()
+    try:
+        asyncio.run(server._run_ingestion(str(repo.resolve()), ref))
+    finally:
+        server._db_execute = execute
+    status = server.handle_minigraf_ingest_status()
+    sweep = status.get("streams", {}).get("sweep", {})
+    if status["status"] != "complete" or not sweep.get("swept"):
+        raise RuntimeError(f"no completed sweep for {ref}: {status}")
+    return dict(minigraf=version("minigraf"), repo=str(repo.resolve()), ref=ref,
+                status=status["status"], swept=sweep["swept"], seconds=time.perf_counter() - started,
+                graph_bytes=graph.stat().st_size, graph_sized_reads=events)
 
 
 def populate(path, count):
@@ -142,17 +194,25 @@ if __name__ == "__main__":
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--snapshot", type=Path, help="closed, checkpointed .graph snapshot")
     source.add_argument("--filler-facts", type=int, default=0, help="number of unrelated facts")
+    source.add_argument("--repo", type=Path, help="replay a local Git repository into a fresh graph")
+    parser.add_argument("--ref", help="Git revision for --repo (default HEAD)")
     parser.add_argument("--scratch-dir", type=Path)
     args = parser.parse_args()
     if args.filler_facts < 0:
         parser.error("filler-facts must be nonnegative")
+    if args.ref and not args.repo:
+        parser.error("--ref requires --repo")
     with tempfile.TemporaryDirectory(dir=args.scratch_dir) as temp:
         graph = Path(temp) / "g.graph"
-        if args.snapshot:
-            wal = Path(str(args.snapshot) + ".wal")
-            if wal.exists() and wal.stat().st_size:
-                parser.error("snapshot has an outstanding WAL; supply a checkpointed copy")
-            shutil.copyfile(args.snapshot, graph)
+        if args.repo:
+            result = replay(args.repo, args.ref or "HEAD", graph)
         else:
-            populate(graph, args.filler_facts)
-        print(json.dumps(probe(graph), indent=2))
+            if args.snapshot:
+                wal = Path(str(args.snapshot) + ".wal")
+                if wal.exists() and wal.stat().st_size:
+                    parser.error("snapshot has an outstanding WAL; supply a checkpointed copy")
+                shutil.copyfile(args.snapshot, graph)
+            else:
+                populate(graph, args.filler_facts)
+            result = probe(graph)
+        print(json.dumps(result, indent=2))

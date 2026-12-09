@@ -2603,3 +2603,48 @@ The available ArangoDB graph was 3 MiB with five ingested commits and
 no sweep watermark. The October graph and a stack from the reported pause
 were unavailable. These runs establish two sources of sweep reads. The
 cause and duration of the historical pauses remain unverified.
+
+### Short local reproduction
+
+The `minigraf-python` repository at `23c0c79bf187a566318f4da634cda3fff3317e24`
+has 40 first-parent commits. This command sweeps 20 positions into a fresh
+temporary graph. It reads Git objects from the existing checkout.
+
+```sh
+PYTHONHASHSEED=400 MINIGRAF_INGEST_WORKERS=2 MINIGRAF_INGEST_CHECKPOINT_DUTY=0.0001 \
+  python evals/at_scale/bench_sweep_read_cost.py --repo ../minigraf-python --ref 23c0c79
+```
+
+The lower duty setting defers server-requested checkpoints so ordinary sweep
+traffic can reach MiniGraf's native WAL threshold on this small history. Two
+replays took 4.3 and 5.3 seconds. Both reported a `transact` inside
+`_re_date_structural_facts` after 16 completed positions. The graph was
+3,211,264 bytes and the write read 8,044,655 bytes. The WAL shrank during
+that call. With the default duty setting the same short history can finish
+without a graph-sized write.
+
+On the same checkout with the reduced duty and MiniGraf 2.0.2, server
+v0.8.0 had one graph-sized retract and v0.9.0 had two. All three occurred
+inside `_re_date_structural_facts` and shrank the WAL. Replaying each release
+with the default duty produced zero graph-sized queries or writes in those
+small runs.
+
+`graph_sized_reads` lists sweep queries and writes whose writer-thread
+`rchar` increased by at least the graph size during the call. Explicit
+checkpoint calls are outside this measurement. An empty list means no
+individual observed call crossed the threshold. These counters measure read
+volume. They cannot establish the order of file offsets or the cause of the
+October pause.
+
+With the default checkpoint duty, the local `temporal_reasoning` checkout
+also reproduced graph-sized writes at revision `45b8dc8`. The 458-commit
+replay took 283 seconds and swept 229 positions. Five writes crossed the
+threshold at five different positions. Three were retracts and two were
+transacts. The largest read 410,087,545 bytes on a 243,437,568-byte graph
+during structural re-dating, in 0.31 seconds. The WAL shrank on all five
+writes. No single sweep query reached the graph size in this run.
+
+```sh
+PYTHONHASHSEED=400 MINIGRAF_INGEST_WORKERS=2 \
+  python evals/at_scale/bench_sweep_read_cost.py --repo . --ref 45b8dc8
+```
