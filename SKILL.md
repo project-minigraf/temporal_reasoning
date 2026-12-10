@@ -652,7 +652,8 @@ became valid against *when* a structural fact was introduced, in one query:
 ; How many functions in fact_index.py were introduced after the
 ; :decision/persisted-fact-index decision took effect?
 [:find (count-distinct ?fn) :any-valid-time
- :where [:decision/persisted-fact-index :db/valid-from ?dvf]
+ :where [:decision/persisted-fact-index :entity-type :type/decision]
+        [:decision/persisted-fact-index :db/valid-from ?dvf]
         [?fn :entity-type :type/function]
         [?fn :file "fact_index.py"]
         [?fn :db/valid-from ?fvf]
@@ -676,9 +677,10 @@ variables, via the `:db/valid-from` / `:db/valid-to` pseudo-attributes — usabl
 normal query variable is (including in comparison predicates, joins, and `:find`).
 
 ```datalog
-; Named-clause form — most common
+; Read the validity window of the decision's description
 [:find ?vf ?vt :any-valid-time
- :where [:decision/use-redis :db/valid-from ?vf] [:decision/use-redis :db/valid-to ?vt]]
+ :where [:decision/use-redis :description ?description]
+        [:decision/use-redis :db/valid-from ?vf] [:decision/use-redis :db/valid-to ?vt]]
 
 ; Free-clause form — binds every fact's window, not just one attribute's
 [:find ?e ?a ?v ?vf ?vt :any-valid-time
@@ -692,10 +694,10 @@ normal query variable is (including in comparison predicates, joins, and `:find`
   means the fact is current/never closed; any other value is a historical close time. Add
   `[(= ?vt 9223372036854775807)]` to restrict results to open facts only — `:any-valid-time`
   alone also returns already-closed historical facts.
-- **Clause order matters.** A pseudo-attribute clause binds to whichever EAV clause on the
-  *same entity variable* most recently precedes it — not necessarily the clause you intend.
-  Put the attribute clause you want the window for immediately before the two pseudo-attribute
-  clauses:
+- A pseudo-attribute reads the window of the nearest preceding stored-attribute pattern
+  with the same entity term, including a literal ident. MiniGraf v3 returns `PRS-081` if
+  that pattern is missing. Place the fact whose window you need immediately before
+  its pseudo-attributes.
   ```datalog
   ; Binds ?vf to the :depends-on fact's own valid-from (correct — :depends-on is
   ; the immediately preceding clause on ?src):

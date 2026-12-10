@@ -4,7 +4,7 @@ import subprocess as _subprocess
 
 import pytest
 
-from evals.at_scale.run_query_benchmark import _exit_code, run_query_benchmark
+from evals.at_scale.run_query_benchmark import REPO_ROOT, _exit_code, run_query_benchmark
 
 
 CLEAN_INGESTION = {
@@ -174,6 +174,26 @@ class TestRunQueryBenchmark:
         assert _DROPPED_INGESTION_KEYS == ("poll_offsets",)
 
 
+def test_shipped_cross_layer_queries_count_functions_on_each_side_of_decision():
+    from minigraf import MiniGrafDb
+
+    path = REPO_ROOT / "evals/at_scale/query_ground_truth.json"
+    entries = {entry["id"]: entry for entry in json.loads(path.read_text())["entries"]}
+    decision = entries[5]
+    db = MiniGrafDb.open_in_memory()
+    db.execute(f'(transact {{:valid-from "{decision["seed_valid_from"]}"}} {decision["seed"]})')
+    for name, date in [("early", "2010-01-01"), ("later", "2030-01-01"), ("latest", "2031-01-01")]:
+        db.execute(
+            f'(transact {{:valid-from "{date}T00:00:00Z"}} '
+            f'[[:function/{name} :entity-type :type/function] '
+            f'[:function/{name} :file "fact_index.py"]])'
+        )
+
+    for entry_id, count in [(5, 1), (6, 2)]:
+        result = db.execute(f'(query {entries[entry_id]["datalog"]})')
+        assert json.loads(result)["results"] == [[count]]
+
+
 class TestGroundTruthIdentsTrackTheLiveIdentRule:
     """#295: the ground truth's code idents must be ones the CURRENT
     `_code_ident` rule would actually mint.
@@ -206,8 +226,6 @@ class TestGroundTruthIdentsTrackTheLiveIdentRule:
     )
 
     def _ground_truth_text(self):
-        from evals.at_scale.run_query_benchmark import REPO_ROOT
-
         path = REPO_ROOT / "evals" / "at_scale" / "query_ground_truth.json"
         return path.read_text()
 
