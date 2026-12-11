@@ -1,0 +1,10 @@
+{
+  "minigraf": "3.0.0a0",
+  "repo": "../minigraf-python",
+  "ref": "23c0c79bf187a566318f4da634cda3fff3317e24",
+  "status": "complete",
+  "swept": 20,
+  "seconds": 3.1524849850102328,
+  "graph_bytes": 2605056,
+  "graph_sized_reads": []
+}

@@ -2704,3 +2704,40 @@ Running the original `--repo` probe on the final build returned an empty
 `graph_sized_reads` list for the 40-commit fixture. The 458-commit fixture
 reported one remaining retract that read 377,315,448 bytes on a
 224,145,408-byte graph and shrank the WAL.
+
+### MiniGraf 3.0.0a0 replay (2026-12-09)
+
+Both pinned histories completed on server `1d90f6eccf1488696089fefc20ec1e73a4898799`
+(the same tree as `2f1a8c7` on master, #427).
+Each replay used a fresh graph, two extraction workers and `PYTHONHASHSEED=400`.
+The v2 column gives the post-batching results above. Counts include each Stage B
+query or write for which the writer thread's `rchar` increased by at least the
+graph size at the start of that call. Explicit checkpoints are outside this count.
+
+| Pinned input | Checkpoint duty | Positions swept | Graph-sized calls on 2.0.2 | Graph-sized calls on 3.0.0a0 | Final v3 graph (bytes) |
+|---|---:|---:|---:|---:|---:|
+| Python binding at `23c0c79` (40 commits) | 0.0001 | 20 | 0 | 0 | 2,605,056 |
+| Temporal Reasoning at `45b8dc8` (458 commits) | 0.05 | 229 | 1 | 0 | 37,097,472 |
+
+The remaining v2 event on the 458-commit history was a retract during
+structural re-dating. It read 377,315,448 bytes and shrank the WAL. Neither
+v3 replay reproduced that event. The October ArangoDB slowdown remains
+unverified at its original scale.
+[Python binding replay](results/400-minigraf-v3/python-binding.json) ·
+[Temporal Reasoning replay](results/400-minigraf-v3/temporal-reasoning.json)
+
+The synthetic probe isolates the checkpoint from the replay's timing. After
+populating one million unrelated facts, it checkpoints, issues 999 writes,
+then retracts a single `:modified-in` fact. The WAL shrank during that
+retract on both engine versions.
+
+| Threshold retract | Graph size before probe (bytes) | Writer-thread `rchar` (bytes) | Elapsed |
+|---|---:|---:|---:|
+| 2.0.2 | 2,261,528,576 | 2,891,235,466 | 7.83 s |
+| 3.0.0a0 | 1,066,217,472 | 8,326 | 7.83 ms |
+
+On v3 the automatic checkpoint fired without a graph-sized syscall read.
+The byte counter includes sampling overhead and counts only reads issued by
+the measured thread. To repeat this case, run
+`.venv/bin/python evals/at_scale/bench_sweep_read_cost.py --filler-facts 1000000 --scratch-dir .`.
+[Million-fact probe](results/400-minigraf-v3/million-facts.json)

@@ -1,0 +1,114 @@
+{
+  "minigraf": "3.0.0a0",
+  "graph_bytes": 1066217472,
+  "calls": [
+    {
+      "operation": "open",
+      "rchar_bytes": 8326,
+      "seconds": 0.00011939700925722718,
+      "wal_shrank": false
+    },
+    {
+      "operation": "modified-in hit",
+      "rchar_bytes": 134,
+      "seconds": 0.00015779194654896855,
+      "wal_shrank": false
+    },
+    {
+      "operation": "marker hit",
+      "rchar_bytes": 134,
+      "seconds": 9.300396777689457e-05,
+      "wal_shrank": false
+    },
+    {
+      "operation": "retract modified-in",
+      "rchar_bytes": 134,
+      "seconds": 0.0021626160014420748,
+      "wal_shrank": false
+    },
+    {
+      "operation": "modified-in miss",
+      "rchar_bytes": 134,
+      "seconds": 9.609799599274993e-05,
+      "wal_shrank": false
+    },
+    {
+      "operation": "transact modified-in",
+      "rchar_bytes": 134,
+      "seconds": 0.001081389025785029,
+      "wal_shrank": false
+    },
+    {
+      "operation": "confirm",
+      "rchar_bytes": 134,
+      "seconds": 0.0015238579944707453,
+      "wal_shrank": false
+    },
+    {
+      "operation": "marker miss",
+      "rchar_bytes": 134,
+      "seconds": 9.052897803485394e-05,
+      "wal_shrank": false
+    },
+    {
+      "operation": "transact rebirth triples",
+      "rchar_bytes": 134,
+      "seconds": 0.0018822430283762515,
+      "wal_shrank": false
+    },
+    {
+      "operation": "retract introduced-by",
+      "rchar_bytes": 134,
+      "seconds": 0.0014957110397517681,
+      "wal_shrank": false
+    },
+    {
+      "operation": ":ingestion/frontier-low",
+      "rchar_bytes": 134,
+      "seconds": 0.00010205799480900168,
+      "wal_shrank": false
+    },
+    {
+      "operation": ":ingestion/frontier-high",
+      "rchar_bytes": 134,
+      "seconds": 9.21949977055192e-05,
+      "wal_shrank": false
+    },
+    {
+      "operation": "read watermark",
+      "rchar_bytes": 134,
+      "seconds": 7.58949900045991e-05,
+      "wal_shrank": false
+    },
+    {
+      "operation": "move watermark",
+      "rchar_bytes": 134,
+      "seconds": 0.002437376999296248,
+      "wal_shrank": false
+    },
+    {
+      "operation": "select including frontiers",
+      "rchar_bytes": 134,
+      "seconds": 0.00023434602189809084,
+      "wal_shrank": false
+    },
+    {
+      "operation": "select in planned region",
+      "rchar_bytes": 134,
+      "seconds": 8.00489797256887e-05,
+      "wal_shrank": false
+    },
+    {
+      "operation": "explicit checkpoint",
+      "rchar_bytes": 134,
+      "seconds": 0.003216428973246366,
+      "wal_shrank": true
+    },
+    {
+      "operation": "retract at WAL threshold",
+      "rchar_bytes": 8326,
+      "seconds": 0.0078339499887079,
+      "wal_shrank": true
+    }
+  ]
+}
