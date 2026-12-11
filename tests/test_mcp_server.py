@@ -19764,6 +19764,23 @@ class TestRunIngestionBitemporalClose:
     def _make_progress(self):
         return {"status": "idle", "total": 0, "current_commit": "", "error": None}
 
+    @staticmethod
+    def _closes_ident(cmd, ident):
+        """True when `cmd` is one `_ingest_close` call that closes `ident`'s
+        :ident fact. `_ingest_close` takes one of two forms, chosen by commit
+        timestamps: a bounded `(transact {:valid-from .. :valid-to ..} ..)`
+        when the deleting commit is later than the original, and a
+        `(retract ..)` only when the two are equal or out of order. Two test
+        commits made in the same second take the retract form, and two made in
+        different seconds take the transact form, so a test that counts only
+        one form passes or fails with the wall clock."""
+        c = cmd.strip()
+        if f"{ident} :ident" not in c:
+            return False
+        if c.startswith("(retract"):
+            return True
+        return c.startswith("(transact {") and ":valid-to" in c.split("}", 1)[0]
+
     @pytest.mark.asyncio
     async def test_file_deletion_closes_with_real_description_not_empty_string(
         self, git_repo_with_deletion
@@ -20003,13 +20020,12 @@ class TestRunIngestionBitemporalClose:
 
             # Fix 4: the old ident must be closed exactly ONCE (rename loop
             # only, not also a second time as a plain removal) -- observed as
-            # exactly one retract command against its :ident fact.
-            old_ident_retracts = [
-                c for c in executed_cmds
-                if c.strip().startswith("(retract") and f"{old_fn_ident} :ident" in c
+            # exactly one close command against its :ident fact.
+            old_ident_closes = [
+                c for c in executed_cmds if self._closes_ident(c, old_fn_ident)
             ]
-            assert len(old_ident_retracts) == 1, \
-                f"same-file rename should close old ident once, got {len(old_ident_retracts)}: {old_ident_retracts}"
+            assert len(old_ident_closes) == 1, \
+                f"same-file rename should close old ident once, got {len(old_ident_closes)}: {old_ident_closes}"
 
             # Real graph reflects the rename: old closed, new open, links resolve.
             db = mcp_server.get_db()
@@ -20080,12 +20096,11 @@ class TestRunIngestionBitemporalClose:
                 assert ":valid-to" not in c, ":renamed-to must never be closed with a :valid-to"
 
             # Fix 4: the renamed old global is closed once (rename loop), not twice.
-            old_ident_retracts = [
-                c for c in executed_cmds
-                if c.strip().startswith("(retract") and f"{old_ident} :ident" in c
+            old_ident_closes = [
+                c for c in executed_cmds if self._closes_ident(c, old_ident)
             ]
-            assert len(old_ident_retracts) == 1, \
-                f"same-file global rename should close old ident once, got {len(old_ident_retracts)}: {old_ident_retracts}"
+            assert len(old_ident_closes) == 1, \
+                f"same-file global rename should close old ident once, got {len(old_ident_closes)}: {old_ident_closes}"
 
             db = mcp_server.get_db()
 
@@ -20247,9 +20262,10 @@ class TestRunIngestionBitemporalClose:
         :renamed-to is a brand-new fact that becomes true at the rename commit
         and must stay true forever after, so it must be transacted OPEN-ENDED
         (`{:valid-from <rename-commit>}`, no :valid-to), NOT folded into the old
-        entity's closed window via _ingest_close (`retract` + re-transact with
-        `:valid-to`). We assert exactly that by capturing the real Datalog
-        commands executed against the live DB (a pass-through spy that still
+        entity's closed window via _ingest_close (a bounded transact with
+        `:valid-to`, or a retract when the commit timestamps are equal). We
+        assert exactly that by capturing the real Datalog commands executed
+        against the live DB (a pass-through spy that still
         forwards every call to the real backend and lets ingestion persist),
         then also query the real graph to confirm both rename directions
         resolve.
@@ -20319,11 +20335,10 @@ class TestRunIngestionBitemporalClose:
         assert open_transacts, \
             ":renamed-to must be transacted open-ended with :valid-from = rename commit ts"
 
-        # By contrast, the old module's own identity IS still closed (retract).
+        # By contrast, the old module's own identity IS still closed.
         assert any(
-            c.strip().startswith("(retract") and f"{old_module} :ident" in c
-            for c in executed_cmds
-        ), "Old module's :ident must still be closed (retracted) on rename"
+            self._closes_ident(c, old_module) for c in executed_cmds
+        ), "Old module's :ident must still be closed on rename"
 
         # Query the real graph: both rename directions resolve after ingestion.
         db = mcp_server.get_db()
@@ -20582,12 +20597,11 @@ class TestRunIngestionBitemporalClose:
             old_fn = mcp_server._code_ident("function", "auth.py", "oldName")
             new_fn = mcp_server._code_ident("function", "auth.py", "newName")
 
-            old_ident_retracts = [
-                c for c in executed_cmds
-                if c.strip().startswith("(retract") and f"{old_fn} :ident" in c
+            old_ident_closes = [
+                c for c in executed_cmds if self._closes_ident(c, old_fn)
             ]
-            assert len(old_ident_retracts) == 1, \
-                f"same-file rename must close old ident exactly once, got {len(old_ident_retracts)}: {old_ident_retracts}"
+            assert len(old_ident_closes) == 1, \
+                f"same-file rename must close old ident exactly once, got {len(old_ident_closes)}: {old_ident_closes}"
 
             renamed_to_triple = f"{old_fn} :renamed-to {new_fn}"
             assert any(renamed_to_triple in c for c in executed_cmds), \
