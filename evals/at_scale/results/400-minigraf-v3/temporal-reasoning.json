@@ -1,0 +1,10 @@
+{
+  "minigraf": "3.0.0a0",
+  "repo": ".",
+  "ref": "45b8dc8fcd807c4d6e8b65f506ec333b2d943928",
+  "status": "complete",
+  "swept": 229,
+  "seconds": 274.2638002160238,
+  "graph_bytes": 37097472,
+  "graph_sized_reads": []
+}
