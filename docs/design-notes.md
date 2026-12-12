@@ -767,6 +767,18 @@ red for days before anyone connected the two (#286). A major bump must be a
 decision, not a resolver outcome. `install.py` mirrors this spec and is
 version-aware — pyproject.toml is canonical, and the two have drifted before.
 
+**uvx must be told about the minigraf prerelease (#433).** uv accepts a
+prerelease only when the user names the package, not when only a dependency asks
+for it. `uvx temporal-reasoning[git-ingestion]` therefore rejected 0.10.0 and
+installed 0.9.0 with minigraf 2.0.12, without a warning. pip accepts the pin, so
+installing with pip does not show the problem. `install._UVX_ARGS` adds
+`--with minigraf>=3.0.0a0`. An exact `==` there also resolves 0.10.0, but the
+arguments are saved in users' configs: in a simulated index where the next
+release pinned 3.0.0a1, 3.0.0 or 3.1.0a0, `==3.0.0a0` kept the user on 0.10.0
+every time, and `>=3.0.0a0` moved to the new release every time. The argument
+tests compare strings and cannot see any of this, so `release.yml` runs
+`.github/scripts/check_uvx_install.py` against PyPI after each publish.
+
 **What ships in the wheel is a hand-maintained list, and it has been wrong.**
 `[tool.setuptools] py-modules` (pyproject.toml) names the top-level modules
 setuptools packages; the repo is a flat layout with no package directory, so

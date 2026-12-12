@@ -47,6 +47,9 @@ subject to the single-handle invariant.
   failure). `install.py`'s `check_python_version` mirrors the floor.
 - **minigraf `==3.0.0a0`.** The first writable open upgrades v2 graphs to format v8. `mcp<2.0.0` until the handler-API
   migration.
+- **`install._UVX_ARGS` is the one uvx invocation** (README must match). It must
+  name minigraf or uv rejects the prerelease, and with `>=`, because `==` would
+  hold saved configs back at the next bump (#433).
 - **PyPI metadata is stamped at release.** A dependency bound change protects
   only developers until a release is cut.
 - **`[tool.setuptools] py-modules` is hand-maintained** (flat layout). A new
