@@ -191,6 +191,16 @@ def _venv_pip_install(*specs: str, timeout: int = 300) -> bool:
 _MINIGRAF_VERSION = "3.0.0a0"
 _MINIGRAF_SPEC = f"minigraf=={_MINIGRAF_VERSION}"
 
+# uv accepts a prerelease only when the user names the package. If only
+# temporal-reasoning asks for it, uvx installs an older release without a
+# warning (#433). Use `>=`, not `==`: these arguments are saved in users'
+# configs, and an exact pin would hold them back at the next minigraf bump.
+# README.md shows the same arguments. Drop `--with` once minigraf 3 is stable.
+_UVX_ARGS = [
+    "--with", f"minigraf>={_MINIGRAF_VERSION}",
+    "temporal-reasoning[git-ingestion]",
+]
+
 
 def check_minigraf_package():
     """Install the exact MiniGraf prerelease used by the server."""
@@ -449,7 +459,7 @@ def setup_mcp_json(target_dir: str) -> bool:
     - Merges into existing content if present (other servers are preserved).
     - Preserves the server environment. Missing graph and index paths default
       to the target project's memory.graph and the configured graph's sidecar.
-    - Uses `uvx temporal-reasoning[git-ingestion]` so the published PyPI
+    - Uses uvx (see `_UVX_ARGS`) so the published PyPI
       package is invoked directly — no local venv path baked in. `[git-ingestion]`
       is required so uvx's ephemeral venv actually has the tree-sitter
       packages code-structure extraction depends on (see issue #93 — a bare
@@ -498,7 +508,7 @@ def setup_mcp_json(target_dir: str) -> bool:
     invocation = {
         "type": "stdio",
         "command": "uvx",
-        "args": ["temporal-reasoning[git-ingestion]"],
+        "args": _UVX_ARGS,
     }
     changed = [key for key, value in invocation.items() if server.get(key) != value]
     server.update(invocation)
@@ -732,7 +742,7 @@ def _build_plugin_stub() -> str:
                 "temporal-reasoning": {
                     "type": "stdio",
                     "command": "uvx",
-                    "args": ["temporal-reasoning[git-ingestion]"],
+                    "args": _UVX_ARGS,
                 },
             },
         }, f, indent=2)

@@ -1,6 +1,7 @@
 from pathlib import Path
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -160,13 +161,31 @@ class TestCheckEditableInstallCurrent:
             assert install.check_editable_install_current() is False
 
 
+class TestUvxArgs:
+    """uv rejects a prerelease that only a dependency asks for, so without an
+    explicit minigraf requirement uvx installs an older release (#433)."""
+
+    def test_names_minigraf_as_a_floor_not_a_pin(self):
+        assert install._UVX_ARGS == [
+            "--with", f"minigraf>={install._MINIGRAF_VERSION}",
+            "temporal-reasoning[git-ingestion]",
+        ]
+
+    def test_readme_shows_the_same_invocation(self):
+        readme = (Path(install.REPO_DIR) / "README.md").read_text(encoding="utf-8")
+        blocks = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", readme, re.DOTALL)
+                  if '"uvx"' in b]
+        assert len(blocks) == 1
+        assert blocks[0]["mcpServers"]["temporal-reasoning"]["args"] == install._UVX_ARGS
+
+
 class TestSetupMcpJson:
-    def test_uses_git_ingestion_extra(self, tmp_path):
+    def test_writes_the_uvx_invocation(self, tmp_path):
         install.setup_mcp_json(str(tmp_path))
         with open(tmp_path / ".mcp.json") as f:
             config = json.load(f)
         args = config["mcpServers"]["temporal-reasoning"]["args"]
-        assert args == ["temporal-reasoning[git-ingestion]"]
+        assert args == install._UVX_ARGS
 
     def test_sets_index_path_alongside_graph_path(self, tmp_path):
         install.setup_mcp_json(str(tmp_path))
@@ -189,7 +208,7 @@ class TestSetupMcpJson:
         path.write_text(json.dumps(config))
 
         assert install.setup_mcp_json(str(tmp_path))
-        server.update(command="uvx", args=["temporal-reasoning[git-ingestion]"])
+        server.update(command="uvx", args=install._UVX_ARGS)
         assert json.loads(path.read_text()) == config
         output = capsys.readouterr().out
         assert "command" in output and "args" in output
@@ -232,13 +251,13 @@ class TestSetupMcpJson:
 
 
 class TestBuildPluginStub:
-    def test_stub_mcp_json_uses_git_ingestion_extra(self, tmp_path, monkeypatch):
+    def test_stub_mcp_json_writes_the_uvx_invocation(self, tmp_path, monkeypatch):
         monkeypatch.setattr(install.os.path, "expanduser", lambda p: str(tmp_path))
         stub_dir = install._build_plugin_stub()
         with open(install.os.path.join(stub_dir, ".mcp.json")) as f:
             config = json.load(f)
         args = config["mcpServers"]["temporal-reasoning"]["args"]
-        assert args == ["temporal-reasoning[git-ingestion]"]
+        assert args == install._UVX_ARGS
 
 
 class TestSyncLists:

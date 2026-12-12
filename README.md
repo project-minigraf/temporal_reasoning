@@ -114,13 +114,15 @@ Point any MCP-capable agent at the published package. No clone and no virtualenv
     "temporal-reasoning": {
       "type": "stdio",
       "command": "uvx",
-      "args": ["temporal-reasoning[git-ingestion]"]
+      "args": ["--with", "minigraf>=3.0.0a0", "temporal-reasoning[git-ingestion]"]
     }
   }
 }
 ```
 
 Include `[git-ingestion]` to install Tree-sitter. Without it, Git ingestion skips code-structure extraction (issue #93).
+
+Keep `--with "minigraf>=3.0.0a0"` while MiniGraf 3 is a prerelease. Without it, `uvx` installs temporal-reasoning 0.9.0, which uses MiniGraf 2.x and cannot open a graph already upgraded to format v8 (issue #433). If your configuration has only `temporal-reasoning[git-ingestion]` in `args`, add the option or re-run `install.py --harness claude-code`.
 
 Without `MINIGRAF_GRAPH_PATH`, the server opens `memory.graph` in its working directory. This setup does not install hooks or `SKILL.md`. The agent sees the tool descriptions and examples, but not the skill's syntax, entity types, or write policy. To save facts, the agent must call the tools.
 
