@@ -21224,6 +21224,35 @@ class TestSegmentSuffixIndex:
 class TestResolveModuleImportWithPrecomputedIndex:
     """A precomputed segment_index must resolve identically to the no-index default."""
 
+    def test_mod_lookup_preserves_precedence_without_rescanning_the_tree(self):
+        import mcp_server
+
+        class Files(dict):
+            scans = 0
+
+            def __iter__(self):
+                self.scans += 1
+                return super().__iter__()
+
+        files = Files.fromkeys([
+            "pkg/storage.cpp", "first/storage/mod.py", "second/storage/mod.rs",
+            "other/util/mod.rs", "src/util.rs", "pkg/header.h",
+        ])
+        index = mcp_server._SegmentSuffixIndex(files)
+        for name, expected in [
+            ("storage", "first/storage/mod.py"),  # first stem 'mod', regardless of extension
+            ("util", "src/util.rs"),  # exact source root wins
+            ("header", "pkg/header.h"),  # fallback to suffix
+            ("missing", None),
+        ]:
+            resolved = mcp_server._resolve_module_import(name, files, segment_index=index)
+            assert resolved == mcp_server._resolve_module_import(name, dict(files))
+            if expected:
+                assert resolved == (mcp_server._code_ident("module", expected), True)
+            else:
+                assert not resolved[1]
+        assert files.scans == 1
+
     def test_precomputed_index_matches_default_for_tier_3a(self):
         import mcp_server
         file_entities = {"com/google/gson/Gson.java": []}

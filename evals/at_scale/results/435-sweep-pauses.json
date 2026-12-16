@@ -1,0 +1,832 @@
+{
+  "repo": "arangodb/arangodb",
+  "ref": "d916fd2778b6cb009f4fbd1f43fc3a0094171068",
+  "baseline_revision": "ebf25b38d0f637be1fe65de010a60997209595f2",
+  "minigraf": "3.0.0a0",
+  "python": "3.14.4",
+  "tree_sitter": "0.27.0",
+  "tree_sitter_cpp": "0.23.4",
+  "workers": 16,
+  "checkpoint_duty": 0.05,
+  "pythonhashseed": 400,
+  "sample_period_s": 15,
+  "threshold_s": 60,
+  "before": {
+    "seconds": 32961.564597,
+    "graph_bytes": 846938112,
+    "graph_sized_reads": [],
+    "status": "complete",
+    "retired": 20598,
+    "failed": 0,
+    "lineage": {
+      "confirmed": 20598,
+      "total": 20598,
+      "complete": true,
+      "confirmed_through": "d916fd2778b6cb009f4fbd1f43fc3a0094171068"
+    },
+    "sweep": {
+      "rchar_bytes": 17749970816,
+      "rchar_bytes_per_position": 1723465,
+      "state": "done",
+      "swept": 10299,
+      "to_sweep": 10299,
+      "blocked_reason": null,
+      "rate_per_min": 46.08,
+      "last_at": "2026-12-15T15:43:31.230Z"
+    },
+    "running_samples": 893,
+    "sampled_pauses": [
+      {
+        "completed": 1407,
+        "seconds": 105.008955
+      },
+      {
+        "completed": 2145,
+        "seconds": 180.012774
+      },
+      {
+        "completed": 2508,
+        "seconds": 75.005144
+      },
+      {
+        "completed": 3228,
+        "seconds": 105.010536
+      },
+      {
+        "completed": 3430,
+        "seconds": 75.005632
+      },
+      {
+        "completed": 3449,
+        "seconds": 90.006505
+      },
+      {
+        "completed": 3837,
+        "seconds": 75.015666
+      },
+      {
+        "completed": 4209,
+        "seconds": 105.00748
+      },
+      {
+        "completed": 4720,
+        "seconds": 300.020768
+      },
+      {
+        "completed": 5065,
+        "seconds": 255.018015
+      },
+      {
+        "completed": 5468,
+        "seconds": 90.006275
+      },
+      {
+        "completed": 6050,
+        "seconds": 90.006173
+      },
+      {
+        "completed": 6097,
+        "seconds": 540.112915
+      },
+      {
+        "completed": 6206,
+        "seconds": 165.011584
+      },
+      {
+        "completed": 6284,
+        "seconds": 165.011916
+      },
+      {
+        "completed": 7488,
+        "seconds": 495.261551
+      },
+      {
+        "completed": 8089,
+        "seconds": 120.055242
+      },
+      {
+        "completed": 8362,
+        "seconds": 150.046524
+      },
+      {
+        "completed": 8460,
+        "seconds": 60.004154
+      },
+      {
+        "completed": 8507,
+        "seconds": 75.00678
+      },
+      {
+        "completed": 8635,
+        "seconds": 75.00554
+      },
+      {
+        "completed": 8683,
+        "seconds": 60.005063
+      },
+      {
+        "completed": 8944,
+        "seconds": 60.041194
+      },
+      {
+        "completed": 9006,
+        "seconds": 705.087004
+      },
+      {
+        "completed": 9060,
+        "seconds": 60.004316
+      },
+      {
+        "completed": 9207,
+        "seconds": 60.004415
+      },
+      {
+        "completed": 10106,
+        "seconds": 90.006122
+      },
+      {
+        "completed": 10205,
+        "seconds": 135.010036
+      },
+      {
+        "completed": 10245,
+        "seconds": 165.011854
+      },
+      {
+        "completed": 10253,
+        "seconds": 735.07119
+      },
+      {
+        "completed": 10287,
+        "seconds": 285.02077
+      }
+    ],
+    "sampled_pause_s": 5745.902093,
+    "dependencies": {
+      "count": 85958,
+      "sha256": "1a97effe5717b55acee011953adcbb342169d9e9d72ee19597b13bd19c9583e5"
+    }
+  },
+  "isolated_before": [
+    {
+      "hash": "bdac13f0edef5ff69d7d9ae5758a30072bd6d312",
+      "started": 299664.998647,
+      "finished": 299665.789387,
+      "files": 1,
+      "calls": {
+        "git": 3,
+        "parse": 3,
+        "ast": 6,
+        "tree_inventory": 2,
+        "triples": 1,
+        "rename": 1
+      },
+      "worker_s": {
+        "git": 0.032288,
+        "parse": 0.026975,
+        "ast": 0.042547,
+        "tree_inventory": 0.665627,
+        "triples": 0.016855,
+        "rename": 0.000097
+      }
+    },
+    {
+      "hash": "8775f261967f778098e57a53a2588f68b6aa10ee",
+      "started": 299665.793376,
+      "finished": 300497.261481,
+      "files": 2923,
+      "calls": {
+        "git": 5847,
+        "parse": 8769,
+        "ast": 17538,
+        "tree_inventory": 2,
+        "imports": 27103,
+        "triples": 2923,
+        "rename": 1
+      },
+      "worker_s": {
+        "git": 23.820465,
+        "parse": 48.673696,
+        "ast": 53.218928,
+        "tree_inventory": 0.654226,
+        "imports": 690.469588,
+        "triples": 12.503502,
+        "rename": 0.00936
+      }
+    }
+  ],
+  "isolated_after": [
+    {
+      "hash": "bdac13f0edef5ff69d7d9ae5758a30072bd6d312",
+      "started": 300259.982706,
+      "finished": 300260.771167,
+      "files": 1,
+      "calls": {
+        "git": 3,
+        "parse": 3,
+        "ast": 6,
+        "tree_inventory": 2,
+        "triples": 1,
+        "rename": 1
+      },
+      "worker_s": {
+        "git": 0.028168,
+        "parse": 0.028123,
+        "ast": 0.040993,
+        "tree_inventory": 0.667877,
+        "triples": 0.01735,
+        "rename": 0.000095
+      }
+    },
+    {
+      "hash": "8775f261967f778098e57a53a2588f68b6aa10ee",
+      "started": 300260.776018,
+      "finished": 300402.481406,
+      "files": 2923,
+      "calls": {
+        "git": 5847,
+        "parse": 8769,
+        "ast": 17538,
+        "tree_inventory": 2,
+        "imports": 27103,
+        "triples": 2923,
+        "rename": 1
+      },
+      "worker_s": {
+        "git": 22.539921,
+        "parse": 48.447146,
+        "ast": 53.642433,
+        "tree_inventory": 0.653834,
+        "imports": 2.471282,
+        "triples": 11.897611,
+        "rename": 0.009839
+      }
+    }
+  ],
+  "range_before": {
+    "minigraf": "3.0.0a0",
+    "ref": "8775f261967f~8..8775f261967f",
+    "status": "complete",
+    "swept": 4,
+    "seconds": 1989.494205,
+    "graph_bytes": 76521472,
+    "graph_sized_reads": [],
+    "sweep_s": 1059.653017,
+    "per_min": 0.226489,
+    "tail_writer_s": {
+      "checkpoint": 0.01277,
+      "select": 0.000619
+    },
+    "long_pauses": 1,
+    "long_pause_s": 1057.722326,
+    "retired": 8,
+    "failed": 0,
+    "lineage": {
+      "confirmed": 8,
+      "total": 8,
+      "complete": true,
+      "confirmed_through": "8775f261967f778098e57a53a2588f68b6aa10ee"
+    },
+    "python": "3.14.4",
+    "tree_sitter": "0.27.0",
+    "target": {
+      "hash": "8775f261967f778098e57a53a2588f68b6aa10ee",
+      "started": 300625.055838,
+      "finished": 301546.316351,
+      "files": 2923,
+      "calls": {
+        "git": 5847,
+        "parse": 8769,
+        "ast": 17538,
+        "tree_inventory": 2,
+        "imports": 27103,
+        "triples": 2923,
+        "rename": 1
+      },
+      "worker_s": {
+        "git": 25.250649,
+        "parse": 52.540709,
+        "ast": 59.151247,
+        "tree_inventory": 0.705497,
+        "imports": 767.609213,
+        "triples": 13.747677,
+        "rename": 0.014288
+      },
+      "submitted": 300625.054953,
+      "received": 301546.869822,
+      "take": 300626.996176,
+      "consumed": 301546.869839,
+      "wait_s": {
+        "queue": 0,
+        "worker": 919.320174,
+        "transfer": 0.553471,
+        "resume": 0.000016
+      },
+      "position": 7,
+      "gap_s": 1057.722326,
+      "writer_s": {
+        "checkpoint": 0.023516,
+        "select": 0.000596,
+        "index": 23.435065,
+        "reconcile": 75.816247,
+        "lifecycle": 38.56713,
+        "watermark": 0.003839
+      }
+    }
+  },
+  "range_after": {
+    "minigraf": "3.0.0a0",
+    "ref": "8775f261967f~8..8775f261967f",
+    "status": "complete",
+    "swept": 4,
+    "seconds": 563.739247,
+    "graph_bytes": 76509184,
+    "graph_sized_reads": [],
+    "sweep_s": 307.883232,
+    "per_min": 0.779516,
+    "tail_writer_s": {
+      "checkpoint": 0.013204,
+      "select": 0.000639
+    },
+    "long_pauses": 1,
+    "long_pause_s": 305.061718,
+    "retired": 8,
+    "failed": 0,
+    "lineage": {
+      "confirmed": 8,
+      "total": 8,
+      "complete": true,
+      "confirmed_through": "8775f261967f778098e57a53a2588f68b6aa10ee"
+    },
+    "python": "3.14.4",
+    "tree_sitter": "0.27.0",
+    "target": {
+      "hash": "8775f261967f778098e57a53a2588f68b6aa10ee",
+      "started": 300657.453965,
+      "finished": 300821.348614,
+      "files": 2923,
+      "calls": {
+        "git": 5847,
+        "parse": 8769,
+        "ast": 17538,
+        "tree_inventory": 2,
+        "imports": 27103,
+        "triples": 2923,
+        "rename": 1
+      },
+      "worker_s": {
+        "git": 25.035582,
+        "parse": 55.791124,
+        "ast": 61.854057,
+        "tree_inventory": 1.259787,
+        "imports": 3.69536,
+        "triples": 13.984391,
+        "rename": 0.014025
+      },
+      "submitted": 300657.451512,
+      "received": 300821.834776,
+      "take": 300660.287327,
+      "consumed": 300821.83479,
+      "wait_s": {
+        "queue": 0,
+        "worker": 161.061286,
+        "transfer": 0.486162,
+        "resume": 0.000014
+      },
+      "position": 7,
+      "gap_s": 305.061718,
+      "writer_s": {
+        "checkpoint": 0.025413,
+        "select": 0.00077,
+        "index": 24.127757,
+        "reconcile": 80.564538,
+        "lifecycle": 38.789074,
+        "watermark": 0.003799
+      }
+    }
+  },
+  "after": {
+    "seconds": 11666.45024,
+    "graph_bytes": 843456512,
+    "graph_sized_reads": [],
+    "status": "complete",
+    "retired": 20598,
+    "failed": 0,
+    "lineage": {
+      "confirmed": 20598,
+      "total": 20598,
+      "complete": true,
+      "confirmed_through": "d916fd2778b6cb009f4fbd1f43fc3a0094171068"
+    },
+    "sweep": {
+      "rchar_bytes": 17185015900,
+      "rchar_bytes_per_position": 1668610,
+      "state": "done",
+      "swept": 10299,
+      "to_sweep": 10299,
+      "blocked_reason": null,
+      "rate_per_min": 139.86,
+      "last_at": "2026-12-15T19:23:10.738Z"
+    },
+    "running_samples": 294,
+    "sampled_pauses": [
+      {
+        "completed": 1355,
+        "seconds": 75.005257
+      },
+      {
+        "completed": 1407,
+        "seconds": 105.00886
+      },
+      {
+        "completed": 4720,
+        "seconds": 60.004078
+      },
+      {
+        "completed": 6097,
+        "seconds": 120.0187
+      },
+      {
+        "completed": 7488,
+        "seconds": 75.016286
+      },
+      {
+        "completed": 8507,
+        "seconds": 90.00784
+      },
+      {
+        "completed": 9006,
+        "seconds": 135.010667
+      },
+      {
+        "completed": 10253,
+        "seconds": 180.059958
+      }
+    ],
+    "sampled_pause_s": 840.131646,
+    "sweep_s": 4411.486,
+    "long_pauses": 8,
+    "long_pause_s": 933.468381,
+    "wait_s": {
+      "queue": 0.001133,
+      "worker": 2774.46447,
+      "transfer": 15.703903,
+      "resume": 0.088467
+    },
+    "writer_s": {
+      "select": 55.083137,
+      "reconcile": 433.963135,
+      "index": 257.985006,
+      "lifecycle": 674.244052,
+      "watermark": 99.019247,
+      "checkpoint": 71.545568
+    },
+    "unaccounted_s": 29.387881,
+    "dependencies": {
+      "count": 85958,
+      "sha256": "1a97effe5717b55acee011953adcbb342169d9e9d72ee19597b13bd19c9583e5"
+    },
+    "long_gaps": [
+      {
+        "hash": "494764b95c0785ce4c68abeb3549a325f4345a6f",
+        "started": 307564.272391,
+        "finished": 307625.844426,
+        "files": 706,
+        "calls": {
+          "git": 1413,
+          "parse": 2118,
+          "ast": 4236,
+          "tree_inventory": 2,
+          "imports": 163,
+          "triples": 706,
+          "rename": 1
+        },
+        "worker_s": {
+          "git": 5.765276,
+          "parse": 16.087282,
+          "ast": 29.575933,
+          "tree_inventory": 0.959136,
+          "imports": 0.003196,
+          "triples": 6.996568,
+          "rename": 0.000012
+        },
+        "submitted": 307564.271652,
+        "received": 307626.27779,
+        "take": 307572.931977,
+        "consumed": 307626.277857,
+        "wait_s": {
+          "queue": 0,
+          "worker": 52.912449,
+          "transfer": 0.433364,
+          "resume": 0.000067
+        },
+        "position": 11654,
+        "gap_s": 87.801111,
+        "writer_s": {
+          "select": 0.001757,
+          "reconcile": 0.00668,
+          "index": 7.27265,
+          "lifecycle": 27.165748,
+          "watermark": 0.005854
+        }
+      },
+      {
+        "hash": "24ca3acf971762bb02e1871875d79ec43003d326",
+        "started": 307661.46115,
+        "finished": 307719.238168,
+        "files": 576,
+        "calls": {
+          "git": 1153,
+          "parse": 1728,
+          "ast": 3456,
+          "tree_inventory": 2,
+          "triples": 576,
+          "rename": 1
+        },
+        "worker_s": {
+          "git": 5.005377,
+          "parse": 14.017528,
+          "ast": 28.167257,
+          "tree_inventory": 1.701058,
+          "triples": 6.992364,
+          "rename": 0.000046
+        },
+        "submitted": 307661.459696,
+        "received": 307719.548827,
+        "take": 307665.101447,
+        "consumed": 307719.548844,
+        "wait_s": {
+          "queue": 0,
+          "worker": 54.13672,
+          "transfer": 0.31066,
+          "resume": 0.000017
+        },
+        "position": 11706,
+        "gap_s": 124.871858,
+        "writer_s": {
+          "select": 0.001977,
+          "index": 11.504388,
+          "reconcile": 0.017078,
+          "lifecycle": 58.892727,
+          "watermark": 0.005459
+        }
+      },
+      {
+        "hash": "5c35df5ec4ae45dbaa6c5fb8418c742bc2be81c7",
+        "started": 308832.990179,
+        "finished": 308907.897553,
+        "files": 1809,
+        "calls": {
+          "git": 3619,
+          "parse": 5427,
+          "ast": 10854,
+          "tree_inventory": 2,
+          "imports": 15685,
+          "triples": 1809,
+          "rename": 1
+        },
+        "worker_s": {
+          "git": 14.109237,
+          "parse": 24.523277,
+          "ast": 26.344511,
+          "tree_inventory": 1.563712,
+          "imports": 0.227706,
+          "triples": 7.18782,
+          "rename": 0.005837
+        },
+        "submitted": 308832.987035,
+        "received": 308908.225672,
+        "take": 308838.180679,
+        "consumed": 308908.225691,
+        "wait_s": {
+          "queue": 0,
+          "worker": 69.716874,
+          "transfer": 0.328118,
+          "resume": 0.00002
+        },
+        "position": 15019,
+        "gap_s": 71.442857,
+        "writer_s": {
+          "select": 0.00501,
+          "index": 0.077054,
+          "reconcile": 1.091504,
+          "lifecycle": 0.21326,
+          "watermark": 0.008149
+        }
+      },
+      {
+        "hash": "a6bd3ccd6f622fab2a288d2e3a06ab8e338d3ec1",
+        "started": 309398.684402,
+        "finished": 309526.169565,
+        "files": 2427,
+        "calls": {
+          "git": 4855,
+          "parse": 7281,
+          "ast": 14562,
+          "tree_inventory": 2,
+          "imports": 22741,
+          "triples": 2427,
+          "rename": 1
+        },
+        "worker_s": {
+          "git": 19.293263,
+          "parse": 41.987598,
+          "ast": 48.514162,
+          "tree_inventory": 1.879645,
+          "imports": 1.868071,
+          "triples": 10.776174,
+          "rename": 1.261892
+        },
+        "submitted": 309398.682677,
+        "received": 309526.512718,
+        "take": 309402.694265,
+        "consumed": 309526.512735,
+        "wait_s": {
+          "queue": 0,
+          "worker": 123.4753,
+          "transfer": 0.343153,
+          "resume": 0.000017
+        },
+        "position": 16396,
+        "gap_s": 128.938962,
+        "writer_s": {
+          "select": 0.005924,
+          "index": 0.701462,
+          "reconcile": 3.485839,
+          "lifecycle": 0.916141,
+          "watermark": 0.008735
+        }
+      },
+      {
+        "hash": "d49531aeb215a3ac085e62a6f4183a03efa905c7",
+        "started": 310014.124557,
+        "finished": 310109.065173,
+        "files": 2270,
+        "calls": {
+          "git": 4541,
+          "parse": 6810,
+          "ast": 13620,
+          "tree_inventory": 2,
+          "imports": 20089,
+          "triples": 2270,
+          "rename": 1
+        },
+        "worker_s": {
+          "git": 17.701962,
+          "parse": 32.192454,
+          "ast": 32.907802,
+          "tree_inventory": 1.671885,
+          "imports": 0.38165,
+          "triples": 8.872422,
+          "rename": 0.007704
+        },
+        "submitted": 310014.123571,
+        "received": 310109.361767,
+        "take": 310018.609173,
+        "consumed": 310109.36178,
+        "wait_s": {
+          "queue": 0,
+          "worker": 90.456,
+          "transfer": 0.296594,
+          "resume": 0.000014
+        },
+        "position": 17787,
+        "gap_s": 92.763136,
+        "writer_s": {
+          "select": 0.009537,
+          "index": 0.120869,
+          "reconcile": 1.396195,
+          "lifecycle": 0.471189,
+          "watermark": 0.009964
+        }
+      },
+      {
+        "hash": "ed56cfaf6fd5fe6045dc7ab0d28810db606d3923",
+        "started": 310408.881825,
+        "finished": 310463.780685,
+        "files": 307,
+        "calls": {
+          "git": 612,
+          "parse": 917,
+          "ast": 1834,
+          "tree_inventory": 2,
+          "triples": 306,
+          "rename": 1
+        },
+        "worker_s": {
+          "git": 3.105446,
+          "parse": 13.781479,
+          "ast": 27.418816,
+          "tree_inventory": 1.593006,
+          "triples": 7.244997,
+          "rename": 0.000054
+        },
+        "submitted": 310408.881037,
+        "received": 310464.042463,
+        "take": 310415.478112,
+        "consumed": 310464.042478,
+        "wait_s": {
+          "queue": 0,
+          "worker": 48.302572,
+          "transfer": 0.261778,
+          "resume": 0.000015
+        },
+        "position": 18806,
+        "gap_s": 97.732433,
+        "writer_s": {
+          "select": 0.00744,
+          "index": 8.024642,
+          "reconcile": 0.126757,
+          "lifecycle": 40.995906,
+          "watermark": 0.011277
+        }
+      },
+      {
+        "hash": "8775f261967f778098e57a53a2588f68b6aa10ee",
+        "started": 310717.320191,
+        "finished": 310863.409436,
+        "files": 2923,
+        "calls": {
+          "git": 5847,
+          "parse": 8769,
+          "ast": 17538,
+          "tree_inventory": 2,
+          "imports": 27103,
+          "triples": 2923,
+          "rename": 1
+        },
+        "worker_s": {
+          "git": 24.069894,
+          "parse": 49.358043,
+          "ast": 54.636227,
+          "tree_inventory": 1.290018,
+          "imports": 2.336328,
+          "triples": 12.359134,
+          "rename": 0.009867
+        },
+        "submitted": 310717.319193,
+        "received": 310863.960821,
+        "take": 310724.71762,
+        "consumed": 310863.960839,
+        "wait_s": {
+          "queue": 0,
+          "worker": 138.691816,
+          "transfer": 0.551385,
+          "resume": 0.000019
+        },
+        "position": 19305,
+        "gap_s": 141.190816,
+        "writer_s": {
+          "select": 0.007791,
+          "index": 0.101252,
+          "reconcile": 1.428409,
+          "lifecycle": 0.396688,
+          "watermark": 0.01083
+        }
+      },
+      {
+        "hash": "2b6257c8c249a87f12b916eda7946d6a1cd8c715",
+        "started": 311326.417764,
+        "finished": 311544.328763,
+        "files": 4663,
+        "calls": {
+          "git": 9313,
+          "parse": 13970,
+          "ast": 27940,
+          "tree_inventory": 2,
+          "imports": 29503,
+          "triples": 4658,
+          "rename": 1
+        },
+        "worker_s": {
+          "git": 36.824869,
+          "parse": 64.451017,
+          "ast": 89.682105,
+          "tree_inventory": 1.542712,
+          "imports": 2.030318,
+          "triples": 19.595288,
+          "rename": 0.569932
+        },
+        "submitted": 311326.412421,
+        "received": 311545.47951,
+        "take": 311367.429157,
+        "consumed": 311545.479527,
+        "wait_s": {
+          "queue": 0,
+          "worker": 176.899607,
+          "transfer": 1.150746,
+          "resume": 0.000017
+        },
+        "position": 20552,
+        "gap_s": 188.727209,
+        "writer_s": {
+          "select": 0.007542,
+          "index": 1.118111,
+          "reconcile": 5.976275,
+          "lifecycle": 3.559633,
+          "watermark": 0.012886
+        }
+      }
+    ]
+  }
+}

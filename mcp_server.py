@@ -5604,18 +5604,28 @@ class _SegmentSuffixIndex:
     _extract_commit) and reused across every import resolved against it.
     """
 
-    __slots__ = ("_file_buckets", "_parent_buckets")
+    __slots__ = ("_file_buckets", "_parent_buckets", "_mod_by_parent")
 
     def __init__(self, file_entities: Dict[str, List[str]]):
         self._file_buckets: Dict[str, List[Tuple[str, List[str]]]] = {}
         self._parent_buckets: Dict[str, List[Tuple[str, List[str]]]] = {}
+        self._mod_by_parent: Dict[str, str] = {}
         for file_path in file_entities:
-            file_segments = _path_segments(str(Path(file_path).with_suffix("")))
+            path = Path(file_path)
+            # Tier 2 used to scan the whole tree for every import, including
+            # every C++ include (#435). Preserve its first match in tree order
+            # and its stem check irrespective of extension.
+            if path.stem == "mod":
+                self._mod_by_parent.setdefault(path.parent.name, file_path)
+            file_segments = _path_segments(str(path.with_suffix("")))
             if file_segments:
                 self._file_buckets.setdefault(file_segments[-1], []).append((file_path, file_segments))
-            parent_segments = _path_segments(str(Path(file_path).parent))
+            parent_segments = _path_segments(str(path.parent))
             if parent_segments:
                 self._parent_buckets.setdefault(parent_segments[-1], []).append((file_path, parent_segments))
+
+    def match_mod(self, import_name: str) -> Optional[str]:
+        return self._mod_by_parent.get(import_name)
 
     def match_file(self, candidate_segments: List[str]) -> Optional[str]:
         for file_path, file_segments in self._file_buckets.get(candidate_segments[-1], []):
@@ -5672,7 +5682,7 @@ def _resolve_module_import(
     bare _canonical_ident guess.
 
     segment_index, if given, must be a _SegmentSuffixIndex built from this
-    same file_entities — used to speed up tiers 3a/3b. When omitted, one is
+    same file_entities — used to speed up tiers 2 and 3. When omitted, one is
     built on the fly from file_entities (same cost as the old linear scan);
     callers resolving many imports against the same file_entities should
     build it once and pass it in.
@@ -5705,17 +5715,14 @@ def _resolve_module_import(
         if candidate_mod in file_entities:
             return _code_ident("module", candidate_mod), True
 
-    # Priority 2: broader search — only match files directly under a src root
-    # (parent.parent is the source root, not a nested subdir)
-    for file_path in file_entities:
-        p = Path(file_path)
-        if p.stem == "mod" and p.parent.name == import_name:
-            return _code_ident("module", file_path), True
+    # Priority 2: a file named mod under a directory named for the import.
+    index = segment_index if segment_index is not None else _SegmentSuffixIndex(file_entities)
+    mod_match = index.match_mod(import_name)
+    if mod_match is not None:
+        return _code_ident("module", mod_match), True
 
     # Priority 3: generic segment-suffix matcher for every other language.
     candidate_segments = import_name.split("/") if "/" in import_name else import_name.split(".")
-    index = segment_index if segment_index is not None else _SegmentSuffixIndex(file_entities)
-
     # 3a. file match (exact, or a vendored path with extra prefix segments), extension stripped
     file_match = index.match_file(candidate_segments)
     if file_match is not None:
@@ -10458,8 +10465,8 @@ def _precompute_file_triples(
 
     segment_index, if given, must be a _SegmentSuffixIndex built from that same
     known_files — _extract_commit builds it once per commit and passes it here for
-    every A/M file so _resolve_module_import's tiers 3a/3b aren't rebuilding it (or
-    linear-scanning known_files) once per import.
+    every A/M file so _resolve_module_import's tiers 2 and 3 can reuse it
+    across imports.
 
     old_entity_nodes/new_entity_nodes, if given, are the SAME category-keyed
     ("function"/"class"/"variable"/"field") live tree-sitter node maps
@@ -12053,7 +12060,7 @@ def _extract_commit(
     known_files (via _known_files_at_commit) is computed lazily, once per commit,
     and shared across every A/M file in this commit — a commit with only deletions
     never pays for it. Its _SegmentSuffixIndex (for _resolve_module_import's tiers
-    3a/3b) is built alongside it, once, and reused the same way — otherwise every
+    2 and 3) is built alongside it, once, and reused the same way — otherwise every
     import in every A/M file would re-scan and re-derive segments for the whole
     known_files set from scratch.
     """
