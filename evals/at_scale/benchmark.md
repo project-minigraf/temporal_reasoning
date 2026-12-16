@@ -2741,3 +2741,114 @@ The byte counter includes sampling overhead and counts only reads issued by
 the measured thread. To repeat this case, run
 `.venv/bin/python evals/at_scale/bench_sweep_read_cost.py --filler-facts 1000000 --scratch-dir .`.
 [Million-fact probe](results/400-minigraf-v3/million-facts.json)
+
+## Large ArangoDB correction sweep pauses (#435)
+
+The sweep waits for the next commit in first-parent order. On
+`8775f261967f` (license header changes), one worker resolved 27,103
+imports against 5,109 known paths. After checking exact Rust paths,
+`_resolve_module_import` searched the tree for a file with stem `mod`
+whose parent matched the import. Even a C++ include that missed this
+rule paid for the whole search. The per-commit suffix index now records
+the first such path per parent in the same iteration order. Exact Rust
+paths still win, and a miss still falls through to suffix matching.
+
+### Isolated extraction and focused replay
+
+The [timing probe](probe_sweep_pauses.py) ran against `ebf25b3` and
+the indexed resolver on the same machine. Both extracted 2,923 files
+and made 8,769 parser calls. The one-file parent `bdac13f0edef` took
+0.79 s on both builds and had no imports.
+
+| Time on `8775f261967f` (seconds) | Before | Indexed |
+|---|---:|---:|
+| Isolated extraction | 831.47 | 141.71 |
+| ↳ Import resolution | 690.47 | 2.47 |
+| ↳ Git diff and file reads | 23.82 | 22.54 |
+| ↳ Parsing and AST walks | 101.89 | 102.09 |
+| ↳ Rename matching | 0.009 | 0.010 |
+| Gap between sweep completions in the eight-commit replay | 1,057.72 | 305.06 |
+| ↳ Wait inside `take` | 919.87 | 161.55 |
+| ↳ Reconciliation and lifecycle work excluding index calls | 114.38 | 119.35 |
+| ↳ Index writes and commits | 23.44 | 24.13 |
+| ↳ Explicit checkpoint | 0.024 | 0.025 |
+
+In the replay, worker import resolution took 767.61 s before and
+3.70 s after. Only 1.94 s and 2.84 s respectively elapsed between
+submission and `take`. Delivery from worker finish to the event loop
+accounted for 0.55 s and 0.49 s of the wait. Worker times overlap
+prefetch and must be kept separate from the wait. The checkpoint after
+a position counts toward the next gap, or the tail after the final
+position. Automatic checkpoints inside a graph call stay in that call.
+
+Both focused runs started with empty graphs, retired eight positions,
+confirmed all eight, swept four, and saw zero failures or graph-sized
+calls. The range omits earlier lineage, which changes the writer's work.
+These runs overlapped other measurements on the host. Their absolute
+times cannot reconstruct the historical 705 s sampled pause.
+
+### Full replay on the ThinkPad, 2026-12-15 UTC
+
+The [measurement record](results/435-sweep-pauses.json) pairs the
+original #400 replay with a fresh run on the same ArangoDB checkout.
+Both sampled progress every 15 seconds. For consecutive running samples
+with the same completed count, the interval from first to last is a
+lower bound. The table counts intervals of at least 60 seconds.
+
+| Full history | Before | Indexed |
+|---|---:|---:|
+| Total elapsed | 9 h 09 m 22 s | 3 h 14 m 26 s |
+| Sweep positions/min | 46.08 | 139.86 |
+| Sampled pauses | 31 | 8 |
+| Sampled pause time | 95 m 46 s | 14 m 00 s |
+| Sweep queries or writes reading at least the graph size | 0 | 0 |
+| Positions retired / lineage confirmed | 20,598 / 20,598 | 20,598 / 20,598 |
+| Positions swept / failures | 10,299 / 0 | 10,299 / 0 |
+
+The indexed sweep took 4,411 s. Its exact completion timestamps put
+933 s in eight long gaps, including 758 s waiting for prefetched
+results. The original run only recorded samples. Comparing samples
+on both sides gives an 85% reduction in long-pause time. The new
+instrumentation and overlapping focused runs during the first pass
+make this a single-run observation.
+
+| Next commit | Sampled before (s) | Sampled indexed (s) | Exact indexed gap (s) | Indexed wait (s) |
+|---|---:|---:|---:|---:|
+| `2b6257c8c249` | 735 | 180 | 188.73 | 178.05 |
+| `8775f261967f` | 705 | 135 | 141.19 | 139.24 |
+| `a6bd3ccd6f62` | 540 | 120 | 128.94 | 123.82 |
+| `d49531aeb215` | 495 | 75 | 92.76 | 90.75 |
+| `5c35df5ec4ae` | 300 | 60 | 71.44 | 70.05 |
+
+Parsing and AST walks now dominate the worker on all five commits.
+The writer also matters on other commits. At `24ca3acf9717`, lifecycle
+work and index calls took 70.4 s of a 124.9 s gap.
+
+As a check on resolution, both closed SQLite indexes contained the
+same 85,958 `:depends-on` rows including validity windows. The recorded
+SHA-256 covers `facts_dedup` rows in lexicographic column order
+(entity, attribute, value, valid_from, valid_to), each encoded as a
+compact ASCII-escaped JSON array followed by a newline.
+
+### Reproduction
+
+Use the Git ingestion dependencies, MiniGraf 3.0.0a0, Python 3.14.4,
+tree-sitter 0.27.0 and tree-sitter-cpp 0.23.4. The host had 16 logical
+CPUs and NVMe storage. Set `repo` to the full ArangoDB clone. To measure
+the original resolver, place the same probe alongside the #400 benchmark
+at `ebf25b3`.
+
+```bash
+export PYTHONHASHSEED=400 MINIGRAF_INGEST_WORKERS=16 MINIGRAF_INGEST_CHECKPOINT_DUTY=0.05
+probe=evals/at_scale/probe_sweep_pauses.py
+nice -n 19 .venv/bin/python "$probe" --repo "$repo" --extract 8775f261967f^ 8775f261967f
+nice -n 19 .venv/bin/python "$probe" --repo "$repo" --ref 8775f261967f~8..8775f261967f --scratch-dir .
+nice -n 19 .venv/bin/python "$probe" --repo "$repo" --scratch-dir . \
+  --ref d916fd2778b6cb009f4fbd1f43fc3a0094171068 > sweep.json
+```
+
+The probe reports exact intervals. For the historical comparison,
+a separate thread sampled `server._ingest_progress["_run"].snapshot()`
+and UTC time every 15 seconds while ingestion was running. The
+[original issue](https://github.com/project-minigraf/temporal_reasoning/issues/435)
+describes the sampling procedure.
