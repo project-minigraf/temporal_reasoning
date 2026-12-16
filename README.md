@@ -219,8 +219,43 @@ With the hooks in `hooks/claude-code.json` enabled, Claude Code loads matching m
 | Strategy | Behaviour |
 |----------|-----------|
 | `heuristic` (default) | Looks for phrases such as "we'll use X", "decided to use X", "always use X", and "depends on X", and writes the matches as `:decision/`, `:preference/`, `:constraint/`, or `:dependency/` entities. |
-| `llm` | Sends the exchange to a lightweight Claude model (`claude-haiku-4-5-20251001` by default) with a structured prompt. The model returns a Datalog `transact` expression; an optional `; valid-at: YYYY-MM-DD` comment sets the fact's valid time. Falls back to the `agent` strategy on error. |
+| `llm` | Sends the exchange to a lightweight Claude model (`claude-haiku-4-5-20251001` by default) with a structured prompt. The model returns a Datalog `transact` expression; an optional `; valid-at: YYYY-MM-DD` comment sets the fact's valid time. Falls back to the `heuristic` strategy on error. |
 | `agent` | Uses MCP sampling to ask the connected agent itself for a memory block in the same Datalog format. |
+
+### Inspect automatic memory
+
+Claude Code shows a short status message when memory adds context or writes facts.
+For example, `memory: 1 fact injected (1 decision)`. The Stop message includes running
+session totals. Set `MINIGRAF_MEMORY_STATUS` under `env` in
+`.claude/settings.local.json` to `full` to show entity names or `off` to hide messages.
+This setting controls display only. The [SessionEnd hook](https://code.claude.com/docs/en/hooks#sessionend)
+uses an OSC 9 notification for the final totals on compatible interactive terminals.
+Claude Code discards ordinary status messages at session end.
+
+| Claude Code command | MCP call | Output |
+|---|---|---|
+| `/temporal-reasoning:stats` | `memory_stats()` | Turns, injections, references, writes and retractions by source, most referenced entities, average hook times and graph size |
+| `/temporal-reasoning:stats --all` | `memory_stats(all=True)` | Totals across sessions for this graph |
+| `/temporal-reasoning:stats --turn 12` | `memory_trace(turn=12)` or `memory_stats(turn=12)` | Search terms, ranked rows, injected context, references and writes for turn 12 |
+| `/temporal-reasoning:summarize cache` | `memory_summarize(topic="cache")` | Current memory, recent writes and recent retractions. Omit the topic for all subjects. |
+
+The trace records both raw FTS5 `bm25` and adjusted `score` (lower ranks first).
+The used rate divides referenced facts by injected facts. A reference is a
+case-insensitive match of an entity ident or whole value in the assistant's
+response or tool inputs. Each fact counts at most once per turn. This can miss
+paraphrases or count coincidental mentions. User text and tool results are excluded.
+The graph counts include current indexed triples across all namespaces. Times are
+averages in milliseconds for recorded prepare and finalize calls.
+
+Each prepare starts a numbered turn within the session. Hooks use the host session
+ID. For other clients, pass the same `session_id` on prepare, writes, finalize and
+reports when the host provides no stable ID. Otherwise MCP uses the server process
+lifetime. A standalone write outside any prepared turn is included in session totals.
+Queued facts count as stored once ingestion applies them.
+
+The local `<graph_path>.trace.sqlite3` file persists across index rebuilds and
+can contain sensitive search terms and fact values, including retracted facts.
+Keep it and its SQLite side files out of version control. See [Privacy](PRIVACY.md).
 
 ### Configuration
 
@@ -235,6 +270,7 @@ With the hooks in `hooks/claude-code.json` enabled, Claude Code loads matching m
 
 | Environment variable | Default | Effect |
 |----------------------|---------|--------|
+| `MINIGRAF_MEMORY_STATUS` | `summary` | Claude Code hook display level (`off`, `summary`, `full`) |
 | `MINIGRAF_EXTRACTION_STRATEGY` | `heuristic` | Finalize strategy: `heuristic`, `llm`, or `agent` |
 | `MINIGRAF_LLM_MODEL` | `claude-haiku-4-5-20251001` | Model used when the strategy is `llm` |
 | `MINIGRAF_LLM_TIMEOUT_SECONDS` | `30` | Per-call timeout for the `llm` strategy |
@@ -267,13 +303,15 @@ With the hooks in `hooks/claude-code.json` enabled, Claude Code loads matching m
 | `mcp_server.py` | Persistent stdio MCP server — the only runtime interface to the graph |
 | `fact_index.py` | SQLite FTS5 fact index behind `memory_prepare_turn` retrieval |
 | `frontier_registry.py` | Per-position claim registry for the two ingestion streams |
+| `memory_trace.py` | Local turn traces, provenance and usage reports |
+| `hooks/session_end_hook.py` | Claude Code session report |
 | `hooks/prepare_hook.py` | Claude Code UserPromptSubmit hook — injects memory context |
 | `hooks/finalize_hook.py` | Claude Code Stop hook — extracts and stores facts |
 | `hooks/claude-code.json` | Hook + MCP configuration for Claude Code |
 | `report_issue.py` | GitHub issue reporter |
 | `install.py` / `uninstall.py` | Setup script and its undo |
 | `pyproject.toml` | Python packaging |
-| `skill.json`, `tools/*.json` | Portable skill manifest and the ten tool schemas, generated from `mcp_server._TOOLS` |
+| `skill.json`, `tools/*.json` | Portable skill manifest and the thirteen tool schemas, generated from `mcp_server._TOOLS` |
 
 ## Tools
 
@@ -284,6 +322,9 @@ With the hooks in `hooks/claude-code.json` enabled, Claude Code loads matching m
 - **minigraf_report_issue** — File GitHub issues
 - **memory_prepare_turn** — Retrieve relevant context for the current user message
 - **memory_finalize_turn** — Extract and store memorable facts after a turn
+- **memory_trace** — Inspect one turn's retrieval, injections and usage
+- **memory_stats** — Review session or all-session usage
+- **memory_summarize** — Inspect current memory and recent changes
 - **minigraf_audit** — Audit all entities against the schema; retracts violators (history preserved)
 - **minigraf_ingest_git** — Ingest code structure from git history into the bi-temporal graph (background task)
 - **minigraf_ingest_status** — Poll a running git ingestion: this run's work (to_retire/retired), per-stream state and rate, and whether the graph is fully visible and lineage-confirmed; when idle, reports the last completed run's time and branch tip
@@ -378,4 +419,4 @@ See [`evals/benchmark.md`](evals/benchmark.md) for full results, per-eval breakd
 - **Phase 4** — Entity normalization, schema-aware extraction, minigraf_audit ✓
 - **Phase 5** — Code structure ingestion from git history, minigraf_ingest_git ✓
 - **Phase 5.5** — Ingestion hardening: rename tracking, vendored-path ignore, async startup, persisted on-disk retrieval index ✓ (see [ROADMAP.md](ROADMAP.md) for at-scale re-validation status)
-- **Phase 6** — Observability and trust for automatic memory (planned)
+- **Phase 6** — Observability and trust for automatic memory (visibility implemented)

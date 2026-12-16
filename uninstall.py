@@ -204,13 +204,14 @@ def remove_project_settings_local_json(target_dir: str) -> None:
 
         # Remove hook entries that reference our scripts
         hooks = data.get("hooks", {})
-        for event in ("UserPromptSubmit", "Stop"):
+        for event in ("UserPromptSubmit", "Stop", "SessionEnd"):
             entries = hooks.get(event, [])
             filtered = [
                 e for e in entries
                 if not any(
                     "prepare_hook.py" in h.get("command", "") or
-                    "finalize_hook.py" in h.get("command", "")
+                    "finalize_hook.py" in h.get("command", "") or
+                    "session_end_hook.py" in h.get("command", "")
                     for h in e.get("hooks", [])
                 )
             ]

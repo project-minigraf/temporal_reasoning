@@ -1,0 +1,22 @@
+{
+  "name": "memory_stats",
+  "description": "Show session memory usage, source counts, timing, top entities and graph size. Set all for all sessions or turn for a single turn trace.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string",
+        "description": "Session ID shared with hooks. Defaults to the host session or server process."
+      },
+      "turn": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "One-based session turn number."
+      },
+      "all": {
+        "type": "boolean",
+        "description": "Aggregate all sessions."
+      }
+    }
+  }
+}

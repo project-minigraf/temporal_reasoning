@@ -164,19 +164,24 @@ Turn-by-turn automatic memory injection and extraction (Phase 3) is the right di
 
 The bi-temporal model partially addresses (2): wrong facts can be retracted without losing audit history, and point-in-time queries can recover the pre-corruption state. But structural observability tooling is still needed before this pattern is appropriate in any hosted or multi-user deployment.
 
-### Proposed work
+### Implemented in #401
 
-- **Injection trace logging** — for each `memory_prepare_turn` call, log which facts were retrieved, how they were ranked, and how they were formatted. Queryable via a `memory_trace` tool. (Earlier drafts called this `memory_audit_query`; renamed so it is not confused with `minigraf_audit`, the schema check.)
-- **Extraction confidence tagging** — tag every auto-extracted datom with `{:source "heuristic"|"llm"|"agent", :confidence 0.0–1.0, :model "...", :turn N}`. Low-confidence datoms can be auto-flagged for review rather than silently committed.
-- **Provisional extraction mode** — store extracted facts in a staging namespace (`:staged/...`) for a configurable number of turns before promoting to permanent; reversals during the staging window are low-cost.
-- **Periodic correction pass** — a background task (or agent-invocable tool) that scans recent extractions for internal contradictions and flags them. Leverages the bi-temporal graph's ability to show the full history of an entity's values.
-- **User-visible memory summary** — a `memory_summarize` tool that returns a human-readable summary of what is currently known about the session, queryable by topic, so users can spot and correct errors.
-- **Per-turn status line and usage stats**: show the user a short line each turn (facts injected, stored, retracted), measure whether the agent referred to injected facts, and expose session totals through a `memory_stats` tool and a `stats` plugin command.
-- **Scoped injection** — allow `memory_prepare_turn` to be restricted to specific namespaces or entity types (e.g. `:decision/...` only, not `:user-preference/...`) to limit the blast radius of bad extractions.
+Claude Code shows per-turn status and session totals. The local trace records
+ranked candidates, injected facts, references and write provenance. Use
+`memory_trace`, `memory_stats` and `memory_summarize` to review them. Claude Code
+also provides the [stats and summarize commands](README.md#inspect-automatic-memory).
+
+### Remaining work
+
+- Add confidence scores and flag low-confidence facts for review.
+- Stage proposed facts for a configurable number of turns.
+- Check recent extractions for contradictions.
+- Limit injection to selected namespaces or entity types.
 
 ### When this matters
 
-**Local single-user use (today).** Data stays on the user's machine, where the user can inspect the `.graph` file and correct wrong facts. That keeps the risk manageable, but users need to see what the plugin does now: what it sent to the agent, what it stored, and whether the agent used the facts. Otherwise they cannot tell what the plugin did for them. #401 proposes the first set of features for this: a status line, `memory_trace`, a usage signal, provenance tags, `memory_summarize`, a `stats` command, and a session report. #402 depends on #401 and proposes plugin commands for the existing MCP tools, starting with Git ingestion.
+**Local single-user use.** Users can inspect what the plugin sent and stored,
+then correct errors. #402 proposes commands for additional MCP tools.
 
 **Hosted or multi-tenant use (later).** These deployments require the full set of features for inspecting and correcting memory, including confidence scores, provisional extraction, a correction pass, and limits on which facts can be sent to the agent. This work stays deferred until after the first set of features in #401 and Phase 5 production use.
 

@@ -112,9 +112,10 @@ def main():
         if _configure(args.config):
             import mcp_server
             mcp_server.use_hook_lease_deadline()
+            session = data.get('session_id') or data.get('thread_id') or f"hook-{os.getppid()}"
             if args.mode == 'prepare':
                 prompt = data.get('prompt', '')
-                context = mcp_server.handle_memory_prepare_turn(prompt) if prompt else ''
+                context = mcp_server.handle_memory_prepare_turn(prompt, session) if prompt else ''
                 if context:
                     out['hookSpecificOutput'] = {
                         'hookEventName': 'UserPromptSubmit', 'additionalContext': context,
@@ -122,7 +123,7 @@ def main():
             else:
                 delta = _read_transcript_delta(data.get('transcript_path'), data.get('last_assistant_message'))
                 if delta:
-                    asyncio.run(mcp_server.handle_memory_finalize_turn(delta))
+                    asyncio.run(mcp_server.handle_memory_finalize_turn(delta, session))
     except Exception:
         pass  # Memory failures must never block the user's turn.
     print(json.dumps(out))

@@ -12,26 +12,38 @@ shape until #344, so its context never reached the model at all.
 Usage (hooks/claude-code.json):
   "command": "python PATH_TO_REPO/hooks/prepare_hook.py"
 """
+
 import json
 import os
 import sys
+import time
 
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_DIR)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
 def main() -> None:
+    started = time.perf_counter()
     try:
         data = json.loads(sys.stdin.read())
+        if not isinstance(data, dict):
+            data = {}
     except (json.JSONDecodeError, ValueError):
         data = {}
 
     prompt = data.get("message", "") or data.get("prompt", "")
     context = ""
+    out = {"continue": True}
 
     if prompt:
         try:
+            from claude_memory import configure
+
+            session = configure(data)
             import mcp_server
+            import memory_trace
+
             # The backfill lease below polls to a deadline rather than on the
             # server's gapped retry schedule, as in finalize_hook.py (#366).
             mcp_server.use_hook_lease_deadline()
@@ -41,11 +53,19 @@ def main() -> None:
             # the graph. The one exception is an index that needs backfill,
             # which is rebuilt from the graph under a lease released before
             # it returns (#255), once per index lifetime.
-            context = mcp_server.handle_memory_prepare_turn(prompt)
+            details = {}
+            context = mcp_server.handle_memory_prepare_turn(
+                prompt,
+                session,
+                details=details,
+                started=started,
+            )
+            status = memory_trace.prepare_status(details)
+            if status:
+                out["systemMessage"] = status
         except Exception:
             pass  # Never block the turn on memory errors
 
-    out = {"continue": True}
     if context:
         out["hookSpecificOutput"] = {
             "hookEventName": "UserPromptSubmit",

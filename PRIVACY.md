@@ -1,18 +1,31 @@
 # Privacy Policy
 
-**Last updated: 2026-06-26**
+**Last updated: 2026-12-16**
 
 ## Data collection
 
-Temporal Reasoning collects no data. All graph data is stored in a single local file (`memory.graph`) in your project directory. No data is transmitted to Minigraf or any third-party server by this plugin.
+Temporal Reasoning stores memory locally in the graph, its search index and a
+separate turn history. It sends no telemetry to Minigraf. Your agent can read
+memory through MCP tools and receives matching facts as context.
 
 ## LLM-based extraction (optional)
 
-If you enable LLM-based extraction by setting `MINIGRAF_EXTRACTION_STRATEGY=llm`, code snippets from your project are sent to Anthropic's API using your own API key. This data is subject to [Anthropic's privacy policy](https://www.anthropic.com/privacy). This feature is disabled by default (`MINIGRAF_EXTRACTION_STRATEGY=heuristic`).
+If you enable LLM-based extraction by setting `MINIGRAF_EXTRACTION_STRATEGY=llm`, the exchange and canonical memory context go to the configured model provider using your API key. The `agent` strategy uses the connected client's sampling service. This feature is disabled by default (`MINIGRAF_EXTRACTION_STRATEGY=heuristic`).
 
-## Telemetry
+## Local turn history
 
-There is no telemetry, analytics, or usage tracking of any kind.
+`<graph_path>.trace.sqlite3` stores session and turn IDs, tokenized search terms,
+retrieved and injected facts, scores, references, timings, and memory changes
+with their source and model when known. Search terms can reveal much of a prompt.
+Response text and tool arguments are matched locally and are not saved as raw
+transcripts in the trace. Facts and search terms can include sensitive content.
+
+The history persists until you remove it. Retraction changes the graph and
+search index while earlier traces retain the fact. Setting `MINIGRAF_MEMORY_STATUS=off`
+hides status messages and leaves recording active. To clear history, stop the
+server and hooks and remove the trace file and its SQLite side files. This also
+clears usage totals and provenance. Keep `*.trace.sqlite3` and `*.trace.sqlite3-*`
+out of version control.
 
 ## Contact
 

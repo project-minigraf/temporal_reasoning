@@ -607,7 +607,7 @@ def setup_claude_settings(target_dir: str) -> bool:
 
     - Creates .claude/ and the file if absent.
     - Merges into existing content (permissions and other keys are preserved).
-    - For hooks: searches existing UserPromptSubmit/Stop arrays for an entry
+    - For hooks: searches existing UserPromptSubmit/Stop/SessionEnd arrays for an entry
       that already references our hook scripts and updates the command path;
       appends a new entry only if none is found.
     - Preserves ANTHROPIC_API_KEY if already set to a real value.
@@ -619,6 +619,7 @@ def setup_claude_settings(target_dir: str) -> bool:
     import json
 
     prepare_cmd = f"{VENV_PYTHON} {os.path.join(REPO_DIR, 'hooks', 'prepare_hook.py')}"
+    end_cmd = f"{VENV_PYTHON} {os.path.join(REPO_DIR, 'hooks', 'session_end_hook.py')}"
     finalize_cmd = f"{VENV_PYTHON} {os.path.join(REPO_DIR, 'hooks', 'finalize_hook.py')}"
 
     claude_dir = os.path.join(target_dir, ".claude")
@@ -664,6 +665,7 @@ def setup_claude_settings(target_dir: str) -> bool:
         return "added"
 
     prepare_status = _upsert_hook("UserPromptSubmit", "prepare_hook.py", prepare_cmd, 30)
+    end_status = _upsert_hook("SessionEnd", "session_end_hook.py", end_cmd, 2)
     finalize_status = _upsert_hook("Stop", "finalize_hook.py", finalize_cmd, 60)
 
     os.makedirs(claude_dir, exist_ok=True)
@@ -679,6 +681,7 @@ def setup_claude_settings(target_dir: str) -> bool:
     print(f"✓ {verb} {settings_path}")
     print(f"    UserPromptSubmit hook ({prepare_status}): {prepare_cmd}")
     print(f"    Stop hook ({finalize_status}): {finalize_cmd}")
+    print(f"    SessionEnd hook ({end_status}): {end_cmd}")
     print(f"    env.MINIGRAF_EXTRACTION_STRATEGY = {env_block['MINIGRAF_EXTRACTION_STRATEGY']}")
     if key_is_real:
         print("    env.ANTHROPIC_API_KEY = (preserved)")
@@ -698,7 +701,7 @@ def _build_plugin_stub() -> str:
     When that source path is REPO_DIR (which contains a multi-hundred-MB .venv/)
     the copy fails silently.  We solve this by:
       1. Building a stub directory (~/.claude/plugins/stubs/…) with only the
-         files Claude Code needs (.claude-plugin/, skills/).
+         files Claude Code needs (.claude-plugin/, skills/, commands/).
       2. Pointing extraKnownMarketplaces at the stub, not REPO_DIR.
       3. The stub → cache copy is small and succeeds.
 
@@ -715,7 +718,7 @@ def _build_plugin_stub() -> str:
     #   .claude-plugin/  — plugin.json & marketplace.json (identity)
     #   skills/          — SKILL.md discovery
     #   .mcp.json        — MCP server config (uvx-based, no local paths)
-    essential = [".claude-plugin", "skills"]
+    essential = [".claude-plugin", "skills", "commands"]
 
     os.makedirs(stub_dir, exist_ok=True)
 

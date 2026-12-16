@@ -20,6 +20,8 @@ build/
 *.fts.sqlite3
 *.fts.sqlite3-shm
 *.fts.sqlite3-wal
+*.trace.sqlite3
+*.trace.sqlite3-*
 .mcp.json
 
 # Claude Code session state

@@ -62,6 +62,7 @@ def test_matching_prompt_injects_context_under_hook_specific_output(tmp_path):
     assert "use redis for caching" in ctx, out
     assert out == {
         "continue": True,
+        "systemMessage": "memory: 1 fact injected (1 decision)",
         "hookSpecificOutput": {
             "hookEventName": "UserPromptSubmit",
             "additionalContext": ctx,

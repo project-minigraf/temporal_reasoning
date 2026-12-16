@@ -4,6 +4,10 @@
   "parameters": {
     "type": "object",
     "properties": {
+      "session_id": {
+        "type": "string",
+        "description": "Session ID shared with hooks. Defaults to the host session or server process."
+      },
       "facts": {
         "type": "string",
         "description": "A Datalog transact block, e.g. [[:decision/cache-strategy :description \"use Redis\"]] -- attributes are bare (:description, :rationale, :date, :alias), NOT namespaced"

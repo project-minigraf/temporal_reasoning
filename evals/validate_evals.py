@@ -26,6 +26,9 @@ KNOWN_TOOLS = {
     "minigraf_report_issue",
     "memory_prepare_turn",
     "memory_finalize_turn",
+    "memory_trace",
+    "memory_stats",
+    "memory_summarize",
 }
 
 STALE_TOOL_NAMES = {
