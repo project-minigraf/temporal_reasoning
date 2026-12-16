@@ -498,6 +498,10 @@ def _tokenize(text: str) -> List[str]:
     return _TOKEN_PATTERN.findall(text.lower())
 
 
+def search_terms(text: str) -> List[str]:
+    return [t for t in _tokenize(text) if len(t) > 1 and t not in _STOP_WORDS]
+
+
 def _fts5_match_query(text: str) -> Optional[str]:
     """Build an FTS5 MATCH expression that matches ANY query token (OR
     semantics), matching the "any token overlap" relevance model the old
@@ -506,7 +510,7 @@ def _fts5_match_query(text: str) -> Optional[str]:
     characters a raw user message could otherwise trigger. Stop words and
     single-character tokens are dropped (#354): they match nearly every row
     and carry no signal, so a prompt made only of them matches nothing."""
-    tokens = [t for t in _tokenize(text) if len(t) > 1 and t not in _STOP_WORDS]
+    tokens = search_terms(text)
     if not tokens:
         return None
     return " OR ".join(f'"{t}"' for t in tokens)
@@ -516,9 +520,19 @@ def query_facts(
     path: str, text: str, top_n: int, boost: float, historical_discount: float,
     memory_only: bool = False,
 ) -> List[List[str]]:
+    """Compatibility view of the ranked rows without score columns."""
+    return [list(row[:5]) for row in ranked_facts(
+        path, text, top_n, boost, historical_discount, memory_only
+    )]
+
+
+def ranked_facts(
+    path: str, text: str, top_n: int, boost: float, historical_discount: float,
+    memory_only: bool = False,
+) -> list:
     """Ranked, read-only query against the index.
 
-    Returns up to top_n [entity, attribute, value, valid_from, valid_to]
+    Returns up to top_n [entity, attribute, value, valid_from, valid_to, score, bm25]
     rows, best match first. Facts whose entity starts with a memory-fact
     prefix (_MEMORY_PREFIXES) get their score multiplied by boost.
     Historical facts (valid_to IS NOT NULL) get their score multiplied by
@@ -557,7 +571,7 @@ def query_facts(
             "  (bm25(facts_fts) "
             f"    * (CASE WHEN {_MEMORY_ENTITY_SQL} THEN ? ELSE 1.0 END) "
             "    * (CASE WHEN valid_to IS NULL THEN 1.0 ELSE ? END) "
-            "  ) AS score "
+            "  ) AS score, bm25(facts_fts) "
             "FROM facts_fts WHERE facts_fts MATCH ? "
             + (f"AND {_MEMORY_ENTITY_SQL} " if memory_only else "")
             + "ORDER BY score ASC LIMIT ?",
@@ -565,7 +579,32 @@ def query_facts(
         ).fetchall()
     finally:
         con.close()
-    return [[entity, attribute, value, valid_from, valid_to] for entity, attribute, value, valid_from, valid_to, _score in rows]
+    return rows
+
+
+def current_snapshot(path: str, now: str, *, topic: str = "", limit: int = 0) -> dict:
+    """Count all live indexed triples, or list just the visible memory attributes."""
+    live = "valid_from <= ? AND (valid_to = '' OR valid_to > ?)"
+    con = open_reader(path)
+    try:
+        if not limit:
+            counts = con.execute(
+                f"SELECT count(*), count(DISTINCT entity) FROM facts_dedup WHERE {live}",
+                (now, now),
+            ).fetchone()
+            return {"facts": counts[0], "entities": counts[1]}
+        rows = con.execute(
+            f"""SELECT entity, attribute, value, max(valid_from) FROM facts_dedup
+                WHERE {live} AND {_MEMORY_ENTITY_SQL}
+                  AND attribute NOT IN (':ident', ':entity-type')
+                  AND (instr(lower(entity),lower(?)) OR instr(lower(value),lower(?)))
+                GROUP BY entity, attribute, value ORDER BY max(valid_from) DESC LIMIT ?""",
+            (now, now, topic, topic, limit),
+        )
+        return {"current": [dict(zip(("entity", "attribute", "value", "valid_from"), row))
+                            for row in rows]}
+    finally:
+        con.close()
 
 
 def _file_identity(path: str) -> Optional[Tuple[int, int]]:

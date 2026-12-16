@@ -29,6 +29,18 @@
         ]
       }
     ],
+    "SessionEnd": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python PATH_TO_REPO/hooks/session_end_hook.py",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "matcher": "",

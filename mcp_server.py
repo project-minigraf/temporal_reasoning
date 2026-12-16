@@ -40,6 +40,7 @@ from minigraf import MiniGrafDb, MiniGrafError
 import fact_index
 import frontier_registry
 import hook_spool
+import memory_trace
 import ingest_progress
 
 # ---------------------------------------------------------------------------
@@ -5133,8 +5134,19 @@ def _resolve_write_valid_at(
     return resolved[0], cleaned, None
 
 
+def _record_agent_write(action, facts, session_id, valid_from=None):
+    rows = [
+        dict(entity=e, attribute=a, value=v, valid_from=valid_from)
+        for e, a, v in _parse_facts_block(facts)
+        if e.startswith(fact_index._MEMORY_PREFIXES) and a not in _PREPARE_OMITTED_ATTRIBUTES
+    ]
+    memory_trace.record(_graph_path_current(), action, rows, {
+        "source": "agent", "session_id": memory_trace.session_id(session_id),
+    })
+
+
 def handle_minigraf_transact(
-    facts: str, reason: str, valid_at: Optional[str] = None
+    facts: str, reason: str, valid_at: Optional[str] = None, *, session_id: Optional[str] = None
 ) -> Dict[str, Any]:
     """Transact facts into the graph. reason is required.
 
@@ -5184,6 +5196,7 @@ def handle_minigraf_transact(
             if requested_valid_from:
                 result["valid_from"] = requested_valid_from
             _ensure_memory_idents(db, facts, valid_from)
+            memory_trace.best_effort(_record_agent_write, "stored", facts, session_id, valid_from)
         _checkpoint_after_write(db, "minigraf_transact", result)
         return result
 
@@ -5261,6 +5274,7 @@ def handle_minigraf_retract(
     reason: str,
     valid_at: Optional[str] = None,
     mode: Optional[str] = None,
+    *, session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Record that facts no longer hold, or withdraw them. reason is required.
 
@@ -5302,6 +5316,7 @@ def handle_minigraf_retract(
             result = _parse_tx_result(raw)
             if result["ok"]:
                 result["reason"] = reason
+                memory_trace.best_effort(_record_agent_write, "retracted", facts, session_id)
             _checkpoint_after_write(db, "minigraf_retract", result)
             return result
     with db_lease() as db:
@@ -5311,6 +5326,7 @@ def handle_minigraf_retract(
             return {"ok": False, "error": str(e)}
         if result["ok"]:
             result["reason"] = reason
+            memory_trace.best_effort(_record_agent_write, "retracted", facts, session_id)
         _checkpoint_after_write(db, "minigraf_retract", result)
         return result
 
@@ -9573,7 +9589,7 @@ def _extract_entities(text: str) -> List[str]:
 _PREPARE_OMITTED_ATTRIBUTES = frozenset({":ident", ":entity-type"})
 
 
-def _format_memory_entities(results: List[List[str]], max_entities: int) -> str:
+def _format_memory_entities(results: list, max_entities: int, injected: list) -> str:
     """Collapse ranked fact-index rows into one line per entity (#354).
 
     Entities keep the rank of their best-matching row; at most max_entities
@@ -9584,7 +9600,9 @@ def _format_memory_entities(results: List[List[str]], max_entities: int) -> str:
     but an entity matched only through them still gets its (bare) line.
     """
     grouped: Dict[str, List[str]] = {}
-    for entity, attribute, value, valid_from, valid_to in results:
+    for fact in results:
+        entity, attribute = fact["entity"], fact["attribute"]
+        value, valid_from, valid_to = fact["value"], fact["valid_from"], fact["valid_to"]
         if entity not in grouped:
             if len(grouped) >= max_entities:
                 continue
@@ -9596,6 +9614,7 @@ def _format_memory_entities(results: List[List[str]], max_entities: int) -> str:
             part += f" [was valid {valid_from} → {valid_to}]"
         if part not in grouped[entity]:
             grouped[entity].append(part)
+            injected.append(fact)
     return "\n".join(
         f"  {entity}" + (f" | {'; '.join(parts)}" if parts else "")
         for entity, parts in grouped.items()
@@ -9771,7 +9790,10 @@ def _looks_like_navigation_task(user_message: str) -> bool:
     return bool(_NAV_TASK_NOUNS.search(user_message))
 
 
-def handle_memory_prepare_turn(user_message: str) -> str:
+def handle_memory_prepare_turn(
+    user_message: str, session_id: Optional[str] = None, *,
+    details: Optional[dict] = None, started: Optional[float] = None,
+) -> str:
     """Query the persisted fact index for facts relevant to the user message,
     including labeled historical (retracted/superseded) facts -- the index
     is the entry point into history, the bi-temporal graph is the archive.
@@ -9796,24 +9818,29 @@ def handle_memory_prepare_turn(user_message: str) -> str:
     see the 2026-07-18 design doc for why file-existence alone is not a
     reliable signal).
     """
+    started = started or time.perf_counter()
     scan_limit = int(os.environ.get("MINIGRAF_PREPARE_SCAN_LIMIT", "50"))
     max_entities = int(os.environ.get("MINIGRAF_PREPARE_MAX_ENTITIES", "8"))
     boost = float(os.environ.get("MINIGRAF_MEMORY_BOOST", "2.0"))
     historical_discount = float(os.environ.get("MINIGRAF_HISTORICAL_DISCOUNT", "0.5"))
     path = fact_index.index_path_for(_graph_path_current())
     memory_block = ""
+    if details is None:
+        details = {}
+    details.update(terms=fact_index.search_terms(user_message), retrieved=[], injected=[],
+                   scan_limit=scan_limit, max_entities=max_entities)
     try:
         if fact_index.needs_backfill(path):
             _rebuild_index_from_graph()
-        results = fact_index.query_facts(
+        rows = fact_index.ranked_facts(
             path, user_message, top_n=scan_limit, boost=boost,
             historical_discount=historical_discount, memory_only=True,
         )
-        if results:
-            memory_block = (
-                "Relevant memory context:\n"
-                f"{_format_memory_entities(results, max_entities)}"
-            )
+        keys = ("entity", "attribute", "value", "valid_from", "valid_to", "score", "bm25")
+        details["retrieved"] = [dict(zip(keys, row)) for row in rows]
+        lines = _format_memory_entities(details["retrieved"], max_entities, details["injected"])
+        if lines:
+            memory_block = "Relevant memory context:\n" + lines
     except Exception as e:
         print(f"[fact_index] prepare_turn failed: {e}", file=sys.stderr)
 
@@ -9829,7 +9856,11 @@ def handle_memory_prepare_turn(user_message: str) -> str:
         except Exception as e:
             print(f"[prepare_turn] navigation nudge check failed: {e}", file=sys.stderr)
 
-    return "\n\n".join(part for part in (memory_block, nav_nudge) if part)
+    details["navigation"] = bool(nav_nudge)
+    details["context"] = "\n\n".join(part for part in (memory_block, nav_nudge) if part)
+    memory_trace.best_effort(memory_trace.prepare, _graph_path_current(),
+                             memory_trace.session_id(session_id), details, started)
+    return details["context"]
 
 
 # ---------------------------------------------------------------------------
@@ -9886,7 +9917,9 @@ def heuristic_extract(text: str) -> List[Dict[str, str]]:
     return facts
 
 
-def _transact_extracted_facts(facts: List[Dict[str, str]], valid_from: Optional[str] = None) -> int:
+def _transact_extracted_facts(
+    facts: List[Dict[str, str]], valid_from: Optional[str] = None, *, origin=None,
+) -> int:
     """
     Transact a list of extracted fact dicts. Returns count of successfully stored facts.
 
@@ -9911,6 +9944,9 @@ def _transact_extracted_facts(facts: List[Dict[str, str]], valid_from: Optional[
     -- :alias, :rationale, :date -- whenever it arrived as its own triple
     rather than bundled into the same dict as :description.)
     """
+    if origin:
+        # Carry provenance through a deferred drain without changing graph schema.
+        facts = [dict(f, origin=origin, event_id=uuid.uuid4().hex) for f in facts]
     if _spool_target is not None:
         # #379: ingestion owns the graph. Spool the batch, unvalidated -- the
         # drain applies it through _apply_extracted_facts, which validates it
@@ -9942,7 +9978,7 @@ def _apply_extracted_facts(
     the run holds an open
     index transaction would block on a second writer (#347's shape).
     """
-    stored = 0
+    stored = []
 
     entity_groups: Dict[str, List[Dict[str, Any]]] = {}
     for fact in facts:
@@ -9977,14 +10013,17 @@ def _apply_extracted_facts(
             else:
                 triples = f'[{entity} {attribute} "{escaped_value}"]'
             _transact(db, "[" + triples + "]", now_z, index_con=index_con)
-            stored += 1
+            stored.append(dict(fact, valid_from=now_z))
         except MiniGrafError as e:
             print(
                 f"[_transact_extracted_facts] dropped fact for {entity} {attribute}: {e}",
                 file=sys.stderr,
             )
             continue
-    return stored
+    if stored and stored[0].get("origin"):
+        memory_trace.best_effort(memory_trace.record, _graph_path_current(), "stored",
+                                 stored, stored[0]["origin"])
+    return len(stored)
 
 
 # ---------------------------------------------------------------------------
@@ -10178,7 +10217,7 @@ def _parse_valid_at_hint(raw: str):
     return valid_at, "\n".join(kept).strip()
 
 
-def _llm_extract_and_transact(conversation_delta: str) -> Dict[str, Any]:
+def _llm_extract_and_transact(conversation_delta: str, origin=None) -> Dict[str, Any]:
     """Call a lightweight LLM to extract facts. Returns {ok, stored_count, strategy}."""
     try:
         model = os.environ.get("MINIGRAF_LLM_MODEL", "claude-haiku-4-5-20251001")
@@ -10203,7 +10242,9 @@ def _llm_extract_and_transact(conversation_delta: str) -> Dict[str, Any]:
         # Route through _transact_extracted_facts so each fact gets schema
         # validation and an :entity-type tag — same path as heuristic extraction.
         parsed = _parse_transact_facts(datalog)
-        stored_count = _transact_extracted_facts(parsed, valid_from=valid_at)
+        if origin:
+            origin["model"] = model
+        stored_count = _transact_extracted_facts(parsed, valid_from=valid_at, origin=origin)
         return {"ok": True, "stored_count": stored_count, "strategy": "llm"}
     except Exception as e:
         return {"ok": False, "error": str(e), "strategy": "llm"}
@@ -10237,7 +10278,9 @@ Return [] if nothing is worth storing.
 {conversation}"""
 
 
-async def _request_agent_memory_block_async(conversation_delta: str, canonical_entities_section: str = "") -> str:
+async def _request_agent_memory_block_async(
+    conversation_delta: str, canonical_entities_section: str = "", *, origin=None,
+) -> str:
     """Use MCP sampling to ask the connected agent for a memory block."""
     if _server_ref is None:
         raise RuntimeError("Server reference not set")
@@ -10250,10 +10293,12 @@ async def _request_agent_memory_block_async(conversation_delta: str, canonical_e
         messages=[SamplingMessage(role="user", content=TC(type="text", text=prompt))],
         max_tokens=512,
     )
+    if origin:
+        origin["model"] = result.model
     return result.content.text if hasattr(result.content, "text") else str(result.content)
 
 
-async def _agent_extract_and_transact(conversation_delta: str) -> Dict[str, Any]:
+async def _agent_extract_and_transact(conversation_delta: str, origin=None) -> Dict[str, Any]:
     """Request a memory block from the agent via MCP sampling, then transact it."""
     try:
         canonical = _query_canonical_entities()
@@ -10264,7 +10309,9 @@ async def _agent_extract_and_transact(conversation_delta: str) -> Dict[str, Any]
             )
         else:
             canonical_entities_section = ""
-        raw_facts = _strip_code_fences(await _request_agent_memory_block_async(conversation_delta, canonical_entities_section))
+        raw_facts = _strip_code_fences(await _request_agent_memory_block_async(
+            conversation_delta, canonical_entities_section, **({"origin": origin} if origin else {})
+        ))
         if not raw_facts or raw_facts == "[]":
             return {"ok": True, "stored_count": 0, "strategy": "agent"}
         valid_at, datalog = _parse_valid_at_hint(raw_facts)
@@ -10275,7 +10322,7 @@ async def _agent_extract_and_transact(conversation_delta: str) -> Dict[str, Any]
         # that raw text is unconstrained model output (an injection surface,
         # see #146) and skips schema validation entirely (#153).
         parsed = _parse_transact_facts(datalog)
-        stored_count = _transact_extracted_facts(parsed, valid_from=valid_at)
+        stored_count = _transact_extracted_facts(parsed, valid_from=valid_at, origin=origin)
         return {"ok": True, "stored_count": stored_count, "strategy": "agent"}
     except Exception as e:
         return {"ok": False, "error": str(e), "strategy": "agent"}
@@ -10359,12 +10406,40 @@ def _drain_hook_spool(db: Any, index_con: Optional[Any] = None) -> Dict[str, int
     return {"records": drained, "facts": facts_stored, "quarantined": quarantined}
 
 
-async def handle_memory_finalize_turn(conversation_delta: str) -> Dict[str, Any]:
+async def handle_memory_finalize_turn(
+    conversation_delta: str, session_id: Optional[str] = None, *,
+    assistant_response: Optional[str] = None, tool_calls: str = "",
+    started: Optional[float] = None,
+) -> Dict[str, Any]:
+    """Attribute writes to the originating turn and match only assistant activity."""
+    started = started or time.perf_counter()
+    graph = _graph_path_current()
+    session = memory_trace.session_id(session_id)
+    turn = memory_trace.best_effort(memory_trace.begin_finalize, graph, session)
+    origin = {"session_id": session, "turn": turn}
+    result = await _extract_turn(conversation_delta, origin)
+    if turn is not None:
+        if assistant_response is None:
+            # Unlabelled text could be entirely user-authored. Be conservative.
+            parts = re.split(r"(?im)^(user|assistant|agent):[ \t]*", conversation_delta)
+            assistant_response = "\n".join(
+                text for role, text in zip(parts[1::2], parts[2::2]) if role.lower() != "user"
+            )
+        result["turn"] = turn
+        result["referenced_count"] = memory_trace.best_effort(
+            memory_trace.finalize, graph, session, turn,
+            assistant_response + "\n" + tool_calls, started,
+        )
+    return result
+
+
+async def _extract_turn(conversation_delta: str, origin: dict) -> Dict[str, Any]:
     """
     Extract facts from conversation_delta and transact them.
     Strategy selected via MINIGRAF_EXTRACTION_STRATEGY env var (default: heuristic).
     """
     strategy = os.environ.get("MINIGRAF_EXTRACTION_STRATEGY", "heuristic")
+    origin["source"] = strategy
     global _spool_target
     async with contextlib.AsyncExitStack() as stack:
         if strategy in ("heuristic", "llm", "agent"):
@@ -10375,8 +10450,9 @@ async def handle_memory_finalize_turn(conversation_delta: str) -> Dict[str, Any]
 
         if strategy == "heuristic":
             facts = heuristic_extract(conversation_delta)
-            stored = _transact_extracted_facts(facts)
-            return {"ok": True, "stored_count": stored, "strategy": "heuristic"}
+            stored = _transact_extracted_facts(facts, origin=origin)
+            return {"ok": True, "stored_count": stored, "strategy": "heuristic",
+                    "queued": stored if spool_to else 0}
 
         if strategy == "llm":
             # _llm_extract_and_transact makes a blocking network call (_call_llm);
@@ -10386,20 +10462,24 @@ async def handle_memory_finalize_turn(conversation_delta: str) -> Dict[str, Any]
             loop = asyncio.get_running_loop()
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as llm_executor:
                 result = await loop.run_in_executor(
-                    llm_executor, _llm_extract_and_transact, conversation_delta
+                    llm_executor, _llm_extract_and_transact, conversation_delta, origin
                 )
             if result["ok"]:
+                if spool_to:
+                    result["queued"] = result["stored_count"]
                 return result
             # LLM failed — fall back to heuristic and surface a warning so the user
             # can see what went wrong (e.g. missing package, bad API key).
             llm_error = result.get("error", "")
             warning = _llm_missing_package_warning(llm_error)
             facts = heuristic_extract(conversation_delta)
-            stored = _transact_extracted_facts(facts)
+            origin.update(source="heuristic", model=None)
+            stored = _transact_extracted_facts(facts, origin=origin)
             response: Dict[str, Any] = {
                 "ok": True,
                 "stored_count": stored,
                 "strategy": "heuristic (llm fallback)",
+                "queued": stored if spool_to else 0,
             }
             if warning:
                 response["warning"] = warning
@@ -10408,7 +10488,7 @@ async def handle_memory_finalize_turn(conversation_delta: str) -> Dict[str, Any]
             return response
 
         if strategy == "agent":
-            return await _agent_extract_and_transact(conversation_delta)
+            return await _agent_extract_and_transact(conversation_delta, origin)
 
         return {"ok": False, "error": f"Unknown strategy: {strategy}"}
 
@@ -17023,6 +17103,12 @@ def _package_version() -> str:
 
 server = Server("temporal-reasoning", version=_package_version())
 
+_SESSION_PARAM = {
+    "type": "string",
+    "description": "Session ID shared with hooks. Defaults to the host session or server process.",
+}
+_TURN_PARAM = {"type": "integer", "minimum": 1, "description": "One-based session turn number."}
+
 _TOOLS: List[Tool] = [
     Tool(
         name="minigraf_query",
@@ -17056,6 +17142,7 @@ _TOOLS: List[Tool] = [
         inputSchema={
             "type": "object",
             "properties": {
+                "session_id": _SESSION_PARAM,
                 "facts": {
                     "type": "string",
                     "description": (
@@ -17097,6 +17184,7 @@ _TOOLS: List[Tool] = [
         inputSchema={
             "type": "object",
             "properties": {
+                "session_id": _SESSION_PARAM,
                 "facts": {
                     "type": "string",
                     "description": "A Datalog retract block, e.g. [[:component/auth :calls :component/jwt]]",
@@ -17194,6 +17282,7 @@ _TOOLS: List[Tool] = [
         inputSchema={
             "type": "object",
             "properties": {
+                "session_id": _SESSION_PARAM,
                 "user_message": {
                     "type": "string",
                     "description": "The user's message for this turn",
@@ -17212,12 +17301,51 @@ _TOOLS: List[Tool] = [
         inputSchema={
             "type": "object",
             "properties": {
+                "session_id": _SESSION_PARAM,
+                "assistant_response": {
+                    "type": "string", "description": "Assistant-only text for reference matching. "
+                    "Defaults to Assistant: or Agent: lines in conversation_delta.",
+                },
+                "tool_calls": {
+                    "type": "string", "description": "Tool calls as text for reference matching only.",
+                },
                 "conversation_delta": {
                     "type": "string",
                     "description": "The user message and agent response for this turn",
                 },
             },
             "required": ["conversation_delta"],
+        },
+    ),
+    Tool(
+        name="memory_trace",
+        description="Inspect one turn's search terms, scored candidates, injected context, "
+                    "references, writes and retractions.",
+        inputSchema={
+            "type": "object", "properties": {"session_id": _SESSION_PARAM, "turn": _TURN_PARAM},
+            "required": ["turn"],
+        },
+    ),
+    Tool(
+        name="memory_stats",
+        description="Show session memory usage, source counts, timing, top entities and graph "
+                    "size. Set all for all sessions or turn for a single turn trace.",
+        inputSchema={
+            "type": "object", "properties": {
+                "session_id": _SESSION_PARAM, "turn": _TURN_PARAM,
+                "all": {"type": "boolean", "description": "Aggregate all sessions."},
+            },
+        },
+    ),
+    Tool(
+        name="memory_summarize",
+        description="List current memory and recent writes and retractions with provenance.",
+        inputSchema={
+            "type": "object", "properties": {
+                "topic": {"type": "string", "description": "Filter by entity or value substring."},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 100, "default": 20,
+                          "description": "Maximum rows for each section."},
+            },
         },
     ),
     Tool(
@@ -17317,6 +17445,44 @@ _DB_LEASE_TOOLS = frozenset({
 })
 
 
+def handle_memory_trace(turn, session_id=None):
+    return memory_trace.trace(_graph_path_current(), memory_trace.session_id(session_id), turn)
+
+
+def _memory_snapshot(**options):
+    path = fact_index.index_path_for(_graph_path_current())
+    if fact_index.needs_backfill(path):
+        _rebuild_index_from_graph()
+    return fact_index.current_snapshot(path, _now_utc_ms(), **options)
+
+
+def handle_memory_stats(session_id=None, all_sessions=False, turn=None):
+    if turn is not None:
+        if all_sessions:
+            return {"ok": False, "error": "Choose one of all or turn."}
+        return handle_memory_trace(turn, session_id)
+    session = None if all_sessions else memory_trace.session_id(session_id)
+    info = memory_trace.stats(_graph_path_current(), session)
+    info["graph"] = _memory_snapshot()
+    return info
+
+
+def handle_memory_summarize(topic="", limit=20):
+    if not 1 <= limit <= 100:
+        return {"ok": False, "error": "limit must be between 1 and 100"}
+    current = _memory_snapshot(topic=topic, limit=limit)
+    history = memory_trace.recent(_graph_path_current(), limit, topic)
+    return {"ok": True, **current, **history}
+
+
+async def _memory_report(handler, *args):
+    try:
+        result = await asyncio.to_thread(handler, *args)
+    except Exception as exc:
+        result = {"ok": False, "error": str(exc)}
+    return [TextContent(type="text", text=json.dumps(result))]
+
+
 @server.call_tool()
 async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
     needs_db = name in _DB_LEASE_TOOLS or (
@@ -17338,6 +17504,7 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
         if name == "minigraf_transact":
             result = handle_minigraf_transact(
                 arguments["facts"], arguments["reason"], valid_at=arguments.get("valid_at"),
+                session_id=arguments.get("session_id"),
             )
             return [TextContent(type="text", text=json.dumps(result))]
 
@@ -17345,6 +17512,7 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
             result = handle_minigraf_retract(
                 arguments["facts"], arguments["reason"],
                 valid_at=arguments.get("valid_at"), mode=arguments.get("mode"),
+                session_id=arguments.get("session_id"),
             )
             return [TextContent(type="text", text=json.dumps(result))]
 
@@ -17362,12 +17530,32 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
             return [TextContent(type="text", text=json.dumps(result))]
 
         if name == "memory_prepare_turn":
-            block = handle_memory_prepare_turn(arguments["user_message"])
+            block = handle_memory_prepare_turn(arguments["user_message"], arguments.get("session_id"))
             return [TextContent(type="text", text=block)]
 
         if name == "memory_finalize_turn":
-            result = await handle_memory_finalize_turn(arguments["conversation_delta"])
+            result = await handle_memory_finalize_turn(
+                arguments["conversation_delta"], arguments.get("session_id"),
+                assistant_response=arguments.get("assistant_response"),
+                tool_calls=arguments.get("tool_calls", ""),
+            )
             return [TextContent(type="text", text=json.dumps(result))]
+
+        if name == "memory_trace":
+            return await _memory_report(
+                handle_memory_trace, arguments["turn"], arguments.get("session_id")
+            )
+
+        if name == "memory_stats":
+            return await _memory_report(
+                handle_memory_stats, arguments.get("session_id"),
+                arguments.get("all", False), arguments.get("turn"),
+            )
+
+        if name == "memory_summarize":
+            return await _memory_report(
+                handle_memory_summarize, arguments.get("topic", ""), arguments.get("limit", 20)
+            )
 
         if name == "minigraf_audit":
             as_of = arguments.get("as_of")

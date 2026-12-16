@@ -4,6 +4,18 @@
   "parameters": {
     "type": "object",
     "properties": {
+      "session_id": {
+        "type": "string",
+        "description": "Session ID shared with hooks. Defaults to the host session or server process."
+      },
+      "assistant_response": {
+        "type": "string",
+        "description": "Assistant-only text for reference matching. Defaults to Assistant: or Agent: lines in conversation_delta."
+      },
+      "tool_calls": {
+        "type": "string",
+        "description": "Tool calls as text for reference matching only."
+      },
       "conversation_delta": {
         "type": "string",
         "description": "The user message and agent response for this turn"

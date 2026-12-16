@@ -4378,17 +4378,18 @@ class TestConversationalMemoryFactIndex:
 
 
 class TestMcpToolWiring:
-    def test_list_tools_returns_ten_tools(self, real_db):
+    def test_list_tools_returns_thirteen_tools(self, real_db):
         import asyncio
         import mcp_server
 
         tools = asyncio.run(mcp_server.list_tools())
 
-        assert len(tools) == 10
+        assert len(tools) == 13
         names = {t.name for t in tools}
         assert names == {
             "minigraf_query", "minigraf_transact", "minigraf_retract",
             "minigraf_rule", "minigraf_report_issue", "memory_prepare_turn", "memory_finalize_turn",
+            "memory_trace", "memory_stats", "memory_summarize",
             "minigraf_audit", "minigraf_ingest_git", "minigraf_ingest_status",
         }
 

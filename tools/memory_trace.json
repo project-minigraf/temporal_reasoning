@@ -1,0 +1,21 @@
+{
+  "name": "memory_trace",
+  "description": "Inspect one turn's search terms, scored candidates, injected context, references, writes and retractions.",
+  "parameters": {
+    "type": "object",
+    "properties": {
+      "session_id": {
+        "type": "string",
+        "description": "Session ID shared with hooks. Defaults to the host session or server process."
+      },
+      "turn": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "One-based session turn number."
+      }
+    },
+    "required": [
+      "turn"
+    ]
+  }
+}

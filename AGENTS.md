@@ -32,7 +32,7 @@ There is no `minigraf` CLI on `PATH`, and no `minigraf.py` wrapper in this repo.
 | `report_issue.py` | GitHub issue reporter |
 | `install.py` / `uninstall.py` | Setup script and its undo |
 | `SKILL.md` | Skill definition — query syntax, schema, write policy |
-| `skill.json`, `tools/*.json` | Portable manifest and the ten tool schemas, generated from `mcp_server._TOOLS` |
+| `skill.json`, `tools/*.json` | Portable manifest and the thirteen tool schemas, generated from `mcp_server._TOOLS` |
 | `hooks/` | Per-harness MCP + auto-memory hook config templates |
 | `docs/testing-conventions.md` | Real-backend-only test conventions |
 
@@ -48,7 +48,7 @@ Run it from your project root. It creates a virtualenv, pip-installs the depende
 
 ## Usage
 
-Everything goes through the MCP tools. There are ten:
+Everything goes through the MCP tools. There are thirteen.
 
 | Tool | Purpose |
 |------|---------|
@@ -61,6 +61,9 @@ Everything goes through the MCP tools. There are ten:
 | `minigraf_ingest_status` | Poll ingestion progress |
 | `memory_prepare_turn` | Retrieve relevant context before a turn |
 | `memory_finalize_turn` | Extract and store facts after a turn |
+| `memory_trace` | Inspect a recorded turn |
+| `memory_stats` | Report memory usage for one or all sessions |
+| `memory_summarize` | Review current memory and recent changes |
 | `minigraf_report_issue` | File a structured GitHub issue |
 
 ```
