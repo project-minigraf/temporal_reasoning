@@ -355,6 +355,23 @@ class TestCallToolAcquiresOnlyForDbTools:
         asyncio.run(mcp_server.call_tool("minigraf_ingest_status", {}))
         assert seen, "an idle ingest status must acquire, as it does today"
 
+    async def test_ingest_status_reports_another_run_while_graph_is_locked(self, monkeypatch):
+        """The command's first status check must work while another server ingests."""
+        import mcp_server
+
+        graph = mcp_server._graph_path_current()
+        monkeypatch.setattr(mcp_server, "_ingest_progress", {"status": "idle"})
+        with _hold_lock_subprocess(graph) as pid:
+            with open(mcp_server._owner_hint_path(graph), "w") as hint:
+                json.dump({"pid": pid, "host": "other", "purpose": "ingestion"}, hint)
+            response = await mcp_server.call_tool("minigraf_ingest_status", {})
+            status = json.loads(response[0].text)
+            assert status["status"] == "skipped"
+            assert status["owner_pid"] == pid and status["stale"] is False
+        mcp_server._remove_owner_hint(graph)
+        response = await mcp_server.call_tool("minigraf_ingest_status", {})
+        assert json.loads(response[0].text)["status"] == "idle"
+
     def test_call_tool_releases_even_when_the_handler_raises(self, tmp_path, monkeypatch):
         import mcp_server
 
