@@ -5367,14 +5367,18 @@ def handle_minigraf_report_issue(
         return {"ok": False, "error": str(e)}
 
 
-def handle_minigraf_audit(as_of: Optional[int] = None) -> Dict[str, Any]:
+def handle_minigraf_audit(
+    as_of: Optional[int] = None, *, dry_run: bool = False,
+    entities: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
     """Audit graph entities against MINIGRAF_SCHEMA.
 
-    Current state (as_of=None): validates all entities and retracts violators.
-    Point-in-time (as_of=N): reports violations only — no retractions.
+    dry_run and point-in-time audits only report violations. Otherwise
+    recheck and retract violators, optionally limited to reviewed idents.
 
     Ported from Schema.audit_as_of() in minigraf-examples minigraf-schema crate.
     """
+    selected = set(entities) if entities is not None else None
     audited = 0
     retracted = 0
     all_violations: List[Dict[str, Any]] = []
@@ -5459,7 +5463,10 @@ def handle_minigraf_audit(as_of: Optional[int] = None) -> Dict[str, Any]:
                     for v in violations:
                         all_violations.append({"entity": kw_ident, "detail": v})
 
-                    if as_of is None:
+                    if (
+                        as_of is None and not dry_run
+                        and (selected is None or kw_ident in selected)
+                    ):
                         # Retract using #uuid tagged literal — works even without knowing
                         # the original keyword ident. History preserved (bi-temporal).
                         try:
@@ -15414,6 +15421,16 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
     # stomped on here; main()'s finally block re-sets the flag on exit regardless,
     # so a shutdown request arriving between runs is never silently lost.
     _shutdown_requested.clear()
+
+    # The command can arrive before this coroutine first runs. The launcher
+    # gives each run a fresh progress dict, so don't clear its request here.
+    def stop_requested() -> bool:
+        return _shutdown_requested.is_set() or _ingest_progress.get("stop_requested", False)
+
+    _ingest_progress.update(
+        repo_path=str(repo_path), branch=branch, entities_added=None, facts_added=None,
+    )
+    _ingest_progress.pop("checkpoint_summary", None)
     # Per-run stderr budget for the two-value :introduced-by warning (#235).
     # Reset HERE, not at module import, because this server is long-lived:
     # see _reset_introduced_by_ambiguity_log_budget.
@@ -15608,6 +15625,9 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
         # super-linear in graph size.
         index_path = fact_index.index_path_for(_graph_path_current())
         index_con = await loop.run_in_executor(write_executor, _open_index_writer_safe, index_path)
+        counts_before = await loop.run_in_executor(
+            write_executor, fact_index.ingestion_counts, index_con,
+        )
 
         # #222 phase 2d: the two streams share one gap. _frontier_load WRITES
         # (one-time watermark->interval migration, plus the lineage-marker
@@ -16045,7 +16065,7 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                 # just join it -- and the count would stay 1 after the run.
                 try:
                     while pending:
-                        if _shutdown_requested.is_set():
+                        if stop_requested():
                             completed_all = False
                             break
                         # The ONLY boundary: between commits, whatever path the
@@ -16058,7 +16078,7 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                         # The flag can be set DURING the boundary (its drop or
                         # its pause); re-check before reopening the graph for
                         # another commit.
-                        if _shutdown_requested.is_set():
+                        if stop_requested():
                             completed_all = False
                             break
 
@@ -16555,7 +16575,7 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                                             db, repo_path, state, commit_metadata,
                                             hash_to_pos, linearization[nxt.start_pos - 1],
                                         )
-                                while not _shutdown_requested.is_set():
+                                while not stop_requested():
                                     if nxt.selected is None:
                                         run_progress.sweep_ended(nxt.reason)
                                         sweep_done = True
@@ -16687,7 +16707,7 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                             # A window that ended on the shutdown flag must not open
                             # another one. Checked out here rather than in the outer
                             # condition so the first window is still entered above.
-                            if _shutdown_requested.is_set():
+                            if stop_requested():
                                 break
                             # #379: the window's exit was a JOIN of the run hold,
                             # so nothing was released; the boundary is where
@@ -16698,7 +16718,7 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                                 await _drain_hook_spool_async(loop, write_executor, index_con)
                     finally:
                         sweep_prefetch.discard()
-                    if _shutdown_requested.is_set():
+                    if stop_requested():
                         completed_all = False
                         run_progress.sweep_ended("stopped")
                     _correction_sweep_log_summary(skipped)
@@ -16779,6 +16799,15 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
                 except Exception as e:
                     print(f"[_run_ingestion] releasing the run hold failed: {e}", file=sys.stderr)
                 _publish_run_handle_drops()
+                # Measure once at each end on the index writer thread. Status
+                # polling never scans the index, even during a long sweep.
+                if counts_before is not None:
+                    counts_after = await loop.run_in_executor(
+                        write_executor, fact_index.ingestion_counts, index_con,
+                    )
+                    if counts_after is not None:
+                        _ingest_progress["entities_added"] = counts_after[0] - counts_before[0]
+                        _ingest_progress["facts_added"] = counts_after[1] - counts_before[1]
                 # ProcessPoolExecutor.shutdown(wait=True) blocks joining the
                 # worker OS processes — measured ~90ms even for a pool that
                 # never did any real work, entirely from process-exit
@@ -16907,9 +16936,20 @@ async def _run_ingestion(repo_path: str, branch: str) -> None:
 async def handle_minigraf_ingest_git(
     repo_path: Optional[str] = None,
     branch: Optional[str] = None,
+    action: str = "start",
 ) -> Dict[str, Any]:
-    """Start background git ingestion. Returns immediately."""
+    """Preview, start or request a graceful stop of background ingestion."""
     global _ingest_task, _ingest_progress
+    if action == "stop":
+        if (
+            _ingest_task is None or _ingest_task.done()
+            or _ingest_progress["status"] not in ("starting", "running")
+        ):
+            return {"ok": False, "error": "No ingestion running on this server"}
+        _ingest_progress["stop_requested"] = True
+        return {"ok": True, "message": "Stop requested at the next commit boundary"}
+    if action not in ("preview", "start"):
+        return {"ok": False, "error": "Choose preview, start or stop"}
     if _ingest_task and not _ingest_task.done():
         return {"ok": False, "error": "ingestion already in progress"}
     # Proactive check-before-attempt: if another live process already owns
@@ -16919,16 +16959,13 @@ async def handle_minigraf_ingest_git(
     owner = _graph_owner_hint(_graph_path_current())
     if owner is not None:
         holder_pid = owner.get("pid")
-        _ingest_progress["phase"] = None
-        _ingest_progress["status"] = "skipped"
-        _ingest_progress["owner_pid"] = holder_pid
-        # A declined start must not echo the previous in-process run's
-        # this_run/streams/visibility/lineage numbers -- there is no run this
-        # time, so there is nothing to report them for.
-        _ingest_progress["_run"] = None
-        # Fix round 1: same reasoning -- there is no run this time, so no
-        # orphan count was computed for it either.
-        _ingest_progress["orphaned_commits"] = None
+        if action == "start":
+            # Never show the previous run's summary for a declined start.
+            _ingest_progress = {
+                "status": "skipped", "owner_pid": holder_pid, "phase": None,
+                "total": 0, "prior_ingested": 0, "current_commit": "",
+                "error": None, "error_at": None, "orphaned_commits": None, "_run": None,
+            }
         return {
             "ok": False,
             "error": f"ingestion already owned by live process (pid {holder_pid})",
@@ -16948,12 +16985,19 @@ async def handle_minigraf_ingest_git(
             "ok": False,
             "error": f"Not a git repository (or git not found): {repo}",
         }
+    branch = branch or _default_git_branch(repo)
+    if action == "preview":
+        return {
+            "ok": True, "repo_path": repo, "branch": branch,
+            "ignore_patterns": _load_ignore_patterns(repo),
+        }
     _ingest_progress = {
         "status": "starting", "total": 0, "prior_ingested": 0,
+        "repo_path": repo, "branch": branch,
         "current_commit": "", "error": None, "owner_pid": None, "error_at": None,
         "phase": None, "orphaned_commits": None,
     }
-    _ingest_task = asyncio.create_task(_run_ingestion(repo, branch or _default_git_branch(repo)))
+    _ingest_task = asyncio.create_task(_run_ingestion(repo, branch))
     return {"ok": True, "job_id": "git-ingest", "message": f"Ingestion started for {repo}"}
 
 
@@ -16989,6 +17033,14 @@ def handle_minigraf_ingest_status() -> Dict[str, Any]:
         "ok": True,
         **{k: v for k, v in _ingest_progress.items() if not k.startswith("_")},
     }
+    # The checkpoint clock includes preload. Its frozen summary survives
+    # completion, so later polls report the same duration.
+    if _ingest_checkpoint_policy is not None:
+        result["elapsed_seconds"] = _ingest_checkpoint_policy.summary()["elapsed_seconds"]
+    elif "checkpoint_summary" in result:
+        result["elapsed_seconds"] = result["checkpoint_summary"]["elapsed_seconds"]
+    elif result["status"] == "starting":
+        result["elapsed_seconds"] = 0.0
     run = _ingest_progress.get("_run")
     if run is not None:
         result.update(run.snapshot())
@@ -17352,9 +17404,8 @@ _TOOLS: List[Tool] = [
         name="minigraf_audit",
         description=(
             "Audit all graph entities against the built-in schema. "
-            "Retracts entities with schema violations (missing required attributes, "
-            "unknown types, unknown attributes). Run periodically or after heavy write sessions. "
-            "Pass as_of (transaction number) for a read-only point-in-time audit without retractions."
+            "Use dry_run=true to preview current violations or as_of for a read-only snapshot. "
+            "Otherwise retracts violating entities. Confirm the preview before applying it."
         ),
         inputSchema={
             "type": "object",
@@ -17362,6 +17413,14 @@ _TOOLS: List[Tool] = [
                 "as_of": {
                     "type": "integer",
                     "description": "Optional transaction number for point-in-time audit (read-only, no retractions)",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "Report violations without retracting anything.",
+                },
+                "entities": {
+                    "type": "array", "items": {"type": "string"},
+                    "description": "Limit retractions to these reviewed entity identifiers. Omit for all.",
                 },
             },
             "required": [],
@@ -17371,12 +17430,20 @@ _TOOLS: List[Tool] = [
         name="minigraf_ingest_git",
         description=(
             "Ingest code structure from git history into the bi-temporal graph. "
-            "Starts a background task and returns immediately. "
+            "Preview the branch and ignore patterns before starting. "
+            "Start and stop requests return immediately. "
             "Call minigraf_ingest_status to poll progress."
         ),
         inputSchema={
             "type": "object",
             "properties": {
+                "action": {
+                    "type": "string", "enum": ["preview", "start", "stop"],
+                    "description": (
+                        "preview reads settings only. start (default) runs in the background. "
+                        "stop asks this server's run to pause between commits, preserving progress."
+                    ),
+                },
                 "repo_path": {
                     "type": "string",
                     "description": "Absolute path to the git repo root. Defaults to cwd.",
@@ -17401,8 +17468,10 @@ _TOOLS: List[Tool] = [
             "a background task exists but has not finished its preload phase, so "
             "total is not populated yet. this_run appears once the run's "
             "frontier is loaded, which can lag status: running, so a running "
-            "status can show total set with this_run still absent. stopped means a graceful "
-            "shutdown paused ingestion between commits — not a failure; the next "
+            "status can show total set with this_run still absent. elapsed_seconds includes "
+            "preload. At run end entities_added and facts_added report net indexed Git "
+            "entities and fact windows including history, or null if unavailable. "
+            "stopped means a stop request or shutdown paused ingestion between commits. The next "
             "run resumes from the watermark. skipped means another live process "
             "already owns the graph (see owner_pid) — this server will not start "
             "ingestion on its own; call minigraf_ingest_git again later to retry. "
@@ -17485,9 +17554,15 @@ async def _memory_report(handler, *args):
 
 @server.call_tool()
 async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
-    needs_db = name in _DB_LEASE_TOOLS or (
-        name == "minigraf_ingest_status" and _ingest_progress["status"] != "running"
-    )
+    needs_db = name in _DB_LEASE_TOOLS
+    if name == "minigraf_ingest_status" and _ingest_progress["status"] != "running":
+        # A different server can hold the graph for its entire run. Report
+        # its live hint without trying to lease the graph for last-run data.
+        owner = _graph_owner_hint(_graph_path_current())
+        if owner is not None:
+            result = {"ok": True, "status": "skipped", "owner_pid": owner["pid"], "stale": False}
+            return [TextContent(type="text", text=json.dumps(result))]
+        needs_db = True
     async with contextlib.AsyncExitStack() as stack:
         if needs_db:
             # Acquired here, asynchronously, purely so the synchronous handler
@@ -17558,14 +17633,17 @@ async def call_tool(name: str, arguments: Dict[str, Any]) -> List[TextContent]:
             )
 
         if name == "minigraf_audit":
-            as_of = arguments.get("as_of")
-            result = handle_minigraf_audit(as_of=as_of)
+            result = handle_minigraf_audit(
+                as_of=arguments.get("as_of"), dry_run=arguments.get("dry_run", False),
+                entities=arguments.get("entities"),
+            )
             return [TextContent(type="text", text=json.dumps(result))]
 
         if name == "minigraf_ingest_git":
             result = await handle_minigraf_ingest_git(
                 repo_path=arguments.get("repo_path"),
                 branch=arguments.get("branch"),
+                action=arguments.get("action", "start"),
             )
             return [TextContent(type="text", text=json.dumps(result))]
 

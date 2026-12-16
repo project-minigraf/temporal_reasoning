@@ -1,9 +1,18 @@
 {
   "name": "minigraf_ingest_git",
-  "description": "Ingest code structure from git history into the bi-temporal graph. Starts a background task and returns immediately. Call minigraf_ingest_status to poll progress.",
+  "description": "Ingest code structure from git history into the bi-temporal graph. Preview the branch and ignore patterns before starting. Start and stop requests return immediately. Call minigraf_ingest_status to poll progress.",
   "parameters": {
     "type": "object",
     "properties": {
+      "action": {
+        "type": "string",
+        "enum": [
+          "preview",
+          "start",
+          "stop"
+        ],
+        "description": "preview reads settings only. start (default) runs in the background. stop asks this server's run to pause between commits, preserving progress."
+      },
       "repo_path": {
         "type": "string",
         "description": "Absolute path to the git repo root. Defaults to cwd."

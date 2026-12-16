@@ -127,7 +127,8 @@ Required attribute on all types: `:description`
 Optional attributes: `:rationale`, `:date`, `:alias`
 String-valued attributes are capped at 4096 characters (override via `MINIGRAF_MAX_FACT_VALUE_LENGTH`); a longer value is a schema violation and the whole `minigraf_transact` call is rejected — summarize before storing, don't paste large blocks of raw text.
 
-Run `minigraf_audit` periodically or after a session with heavy writes to detect and retract any schema violations.
+After heavy writes, check for schema violations with `minigraf_audit(dry_run=True)`.
+Show the violations before asking for confirmation to retract affected entities.
 
 ## Entity Types and Graph Relationships
 
@@ -254,6 +255,14 @@ Claude Code provides `/temporal-reasoning:stats [--all | --turn N]` and
 `/temporal-reasoning:summarize [topic]`. Set `MINIGRAF_MEMORY_STATUS` to
 `off`, `summary` (default), or `full` for hook status messages.
 
+The plugin also provides `/temporal-reasoning:ingest [status | stop]`,
+`/temporal-reasoning:audit [--fix]`, `/temporal-reasoning:remember` and
+`/temporal-reasoning:forget`. For remember and forget, supply an exact fact
+block followed by `--reason` and the reason. Forget closes validity by default.
+Use `--correct` only for a recording error. Show the proposed change and wait
+for explicit confirmation before acting. Adding `--raw` shows the tool JSON
+and keeps the confirmation step.
+
 ## Tools
 
 ### minigraf_transact
@@ -352,18 +361,33 @@ minigraf_query(datalog="[:find ?anc :where (ancestor :commit/abc123def456 ?anc) 
 
 Returns `{"ok": true, "rule": "..."}` on success, or `{"ok": false, "error": "..."}` if the rule has a syntax error or creates a negative cycle.
 
+### minigraf_audit
+
+Use `minigraf_audit(dry_run=True)` for a read-only current audit, or pass
+`as_of` for a read-only transaction snapshot. With neither option the tool
+retracts violating entities. After approval, pass the reviewed identifiers
+as `entities` to limit retractions to those still violating the schema.
+Check that the server declares these options before using them.
+
 ### minigraf_ingest_git
 
 Start background ingestion of code structure from git history into the bi-temporal graph. Returns immediately — ingestion runs as an asyncio background task.
 
-**Always call `minigraf_ingest_status` first.** Only call `minigraf_ingest_git` if status shows `idle`. If status is `starting`, `running`, or `complete`, do not start a new ingestion — report the current status to the user instead.
+**Always call `minigraf_ingest_status` first.** If starting or running, show
+progress. Never start a second job. Report completed runs unless the user
+explicitly wants another run. For an explicit start or resume, preview the
+settings first. Check that the server declares `action` before passing it,
+as older versions always start a job.
 
 ```python
 # Step 1: check status
 minigraf_ingest_status()
 # → {"ok": true, "status": "idle", ...}
 
-# Step 2: start only if idle
+# Step 2: preview the resolved branch and effective ignore_patterns
+minigraf_ingest_git(action="preview", repo_path="/path/to/repo")
+
+# Step 3: after confirmation, start only if idle or explicitly resuming/rerunning
 minigraf_ingest_git(repo_path="/path/to/repo")
 # → {"ok": true, "job_id": "git-ingest", "message": "Ingestion started for /path/to/repo"}
 
@@ -374,7 +398,11 @@ minigraf_ingest_git(repo_path="/path/to/repo")
 # → {"ok": false, "error": "ingestion already owned by live process (pid 12345)", "owner_pid": 12345}
 ```
 
-Once started, inform the user that ingestion is running in the background and move on — do not poll or wait for completion.
+Once started, inform the user that ingestion is running in the background.
+Use `/temporal-reasoning:ingest status` to check progress or see the summary
+later. Do not loop or wait for completion. On a confirmed request to pause
+this server's job, call `minigraf_ingest_git(action="stop")`. A successful
+request means a stop is pending until status reports the actual outcome.
 
 Auto-started at MCP server startup — the server creates a background asyncio task that ingests the resolved default branch immediately. Set `MINIGRAF_NO_AUTO_INGEST=1` to suppress this (useful in eval sandboxes). Incremental, and resumed from two places, not one: `:ingestion/watermark` says where the authoritative walk resumes, and `:ingestion/correction-sweep-through` says how far lineage has been confirmed. The two differ because a commit becomes *queryable* before its lineage is *final* — history above the watermark is ingested with provisional `:introduced-by` guesses that a later confirmation pass upgrades, so an interrupted run can leave the graph fully queryable with its lineage still being settled.
 
@@ -417,14 +445,14 @@ minigraf_ingest_status()
 `starting` means a background ingestion task has been created (auto-started at
 server boot, or via `minigraf_ingest_git`) but hasn't finished its preload phase
 (re-scanning already-known entities/dependencies) yet, so `total` isn't
-populated — a subsequent `minigraf_ingest_git` call will still be rejected
+populated — a subsequent start request will still be rejected
 with "already in progress" during this window, same as `running`. `this_run`
 appears once the run's frontier is loaded, which can lag `status: running`:
 `total` is set as soon as the walk starts, so a `status: running,
 phase: converging` window with `total` set but no `this_run` yet (the rest of
 preload) is normal, not a bug.
-`stopped` means a graceful shutdown (session end) paused ingestion between commits —
-not a failure; the next `minigraf_ingest_git` call (or server auto-start)
+`stopped` means a stop request or graceful shutdown paused ingestion between
+commits. The next start request (or server auto-start)
 resumes from the watermark — and from `:ingestion/correction-sweep-through` for
 the confirmation pass — automatically. `skipped` means another live process
 already owns the graph (its PID is in `owner_pid`) — this server will not
@@ -436,6 +464,11 @@ still accurate. `error` no longer carries `stale`: it was derived by scraping a
 holder PID out of minigraf's lock-contention message, and minigraf 2.0.0
 removed that PID from the text.
 - `error` also includes `error_at`.
+- `elapsed_seconds` includes preload and freezes when the run ends.
+  `entities_added` and `facts_added` are the net changes in indexed Git
+  entities and fact windows including history, excluding memory and internal
+  bookkeeping. Report unavailable counts as unknown. These run details last
+  for the lifetime of the server or until another run starts.
 - **`this_run`** is this run's own work: `to_retire` positions were in the gap
   when it loaded, and `retired` counts those it has finished (`written`,
   `skipped` because an earlier run already wrote them completely, or

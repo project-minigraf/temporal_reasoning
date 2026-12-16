@@ -257,6 +257,37 @@ The local `<graph_path>.trace.sqlite3` file persists across index rebuilds and
 can contain sensitive search terms and fact values, including retracted facts.
 Keep it and its SQLite side files out of version control. See [Privacy](PRIVACY.md).
 
+### Start ingestion and manage memory
+
+The Claude Code plugin asks for confirmation before starting or stopping a run,
+storing facts or retracting data. Use `--raw` for the MCP response in JSON.
+Other clients can call the same tools directly.
+
+| Claude Code command | MCP tool | What happens |
+|---|---|---|
+| `/temporal-reasoning:ingest` | `minigraf_ingest_status`, then `minigraf_ingest_git` | Shows an active job or previews the repo, branch and ignored paths before starting or resuming |
+| `/temporal-reasoning:ingest status` | `minigraf_ingest_status` | Shows progress and elapsed time during a run, or a summary after completion |
+| `/temporal-reasoning:ingest stop` | `minigraf_ingest_git(action="stop")` | Requests a pause between commits on this server |
+| `/temporal-reasoning:audit` | `minigraf_audit(dry_run=True)` | Reports current schema violations without changing memory |
+| `/temporal-reasoning:audit --fix` | `minigraf_audit` | Previews violations, then rechecks and retracts only approved entities that still violate the schema |
+| `/temporal-reasoning:remember` | `minigraf_transact` | Stores the exact facts and reason you provide |
+| `/temporal-reasoning:forget` | `minigraf_retract` | Ends current validity and preserves earlier history. Use `--correct` only for a recording error. |
+
+The server starts ingestion automatically unless you set
+`MINIGRAF_NO_AUTO_INGEST=1` before launching it. Add one pattern per
+line to `.temporalignore` before the first run to skip additional paths.
+Check `ingest status` during the run and after it finishes. The summary reports
+commits written, skipped and failed, elapsed time and the net change in indexed
+Git entities and facts, including history. Counts exclude memory writes and
+ingestion bookkeeping. A finished run can still have gaps in visibility or lineage.
+
+For example, record a decision and later close it when it changes.
+
+```text
+/temporal-reasoning:remember [[:decision/cache :description "Use Redis"]] --reason Cache choice
+/temporal-reasoning:forget [[:decision/cache :description "Use Redis"]] --reason Cache retired
+```
+
 ### Configuration
 
 **Storage**
@@ -325,8 +356,8 @@ Keep it and its SQLite side files out of version control. See [Privacy](PRIVACY.
 - **memory_trace** — Inspect one turn's retrieval, injections and usage
 - **memory_stats** — Review session or all-session usage
 - **memory_summarize** — Inspect current memory and recent changes
-- **minigraf_audit** — Audit all entities against the schema; retracts violators (history preserved)
-- **minigraf_ingest_git** — Ingest code structure from git history into the bi-temporal graph (background task)
+- **minigraf_audit** — Preview violations with `dry_run=True`. Without `dry_run` or `as_of`, retracts violators, optionally limited to `entities`.
+- **minigraf_ingest_git** — Preview settings, start Git ingestion in the background (default) or request a graceful stop
 - **minigraf_ingest_status** — Poll a running git ingestion: this run's work (to_retire/retired), per-stream state and rate, and whether the graph is fully visible and lineage-confirmed; when idle, reports the last completed run's time and branch tip
 
 During a correction sweep, `streams.sweep.rchar_bytes` counts bytes read by the

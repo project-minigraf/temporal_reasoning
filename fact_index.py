@@ -582,6 +582,29 @@ def ranked_facts(
     return rows
 
 
+def ingestion_counts(con: Optional[sqlite3.Connection]) -> Optional[Tuple[int, int]]:
+    """Count indexed Git entities and fact windows, including history.
+
+    Group in entity order using the dedup index. Restrict the count to Git
+    data so concurrent memory writes and moving watermarks don't inflate it.
+    Reporting is best effort, just like index maintenance.
+    """
+    if con is None:
+        return None
+    try:
+        return con.execute(
+            """SELECT count(*), coalesce(sum(n), 0) FROM (
+                   SELECT entity, count(*) AS n FROM facts_dedup GROUP BY entity
+                   HAVING entity GLOB ':commit/*' OR entity GLOB ':tag/*'
+                       OR entity GLOB ':module/*' OR entity GLOB ':class/*'
+                       OR entity GLOB ':function/*' OR entity GLOB ':variable/*'
+                       OR entity GLOB ':field/*'
+               )"""
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+
+
 def current_snapshot(path: str, now: str, *, topic: str = "", limit: int = 0) -> dict:
     """Count all live indexed triples, or list just the visible memory attributes."""
     live = "valid_from <= ? AND (valid_to = '' OR valid_to > ?)"
