@@ -310,6 +310,7 @@ For example, record a decision and later close it when it changes.
 | `MINIGRAF_PREPARE_SCAN_LIMIT` | `50` | Max index rows the prepare phase scans before grouping by entity |
 | `MINIGRAF_PREPARE_MAX_ENTITIES` | `8` | Max entities (one line each) the prepare phase injects |
 | `MINIGRAF_MEMORY_BOOST` | `2.0` | Ranking boost for decision/preference/constraint/dependency facts over ingested code structure. The prepare phase injects memory facts only, so the boost has no effect there |
+| `MINIGRAF_AUTO_MEMORY_DISCOUNT` | `1.0` | Score multiplier for memory entities with only an automatic source. Set to `0.9` for a 10% discount. Explicit, mixed and unknown sources keep their scores |
 | `MINIGRAF_HISTORICAL_DISCOUNT` | `0.5` | Ranking discount for historical facts; below 1.0 demotes them, 1.0 is neutral |
 | `MINIGRAF_MAX_FACT_VALUE_LENGTH` | `4096` | Cap on a string-valued fact; a longer value is a schema violation |
 
