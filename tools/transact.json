@@ -1,6 +1,6 @@
 {
   "name": "minigraf_transact",
-  "description": "Store a durable fact in Minigraf's graph memory. Only call this for decisions, architecture, dependencies, constraints, or preferences — NOT for transient observations or intermediate reasoning.",
+  "description": "Store a durable fact in Minigraf's graph memory. Only call this for decisions, architecture, dependencies, constraints, or preferences — NOT for transient observations or intermediate reasoning. The server adds :source :source/explicit to memory entities and records :branch, :session and :asserted-by when available. Leave these attributes out of facts.",
   "parameters": {
     "type": "object",
     "properties": {

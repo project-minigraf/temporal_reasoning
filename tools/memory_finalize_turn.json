@@ -1,6 +1,6 @@
 {
   "name": "memory_finalize_turn",
-  "description": "Extract and store memorable facts from the completed conversation turn. Call this at the END of every turn, after composing your response. Pass the full user+agent exchange for this turn.",
+  "description": "Extract and store memorable facts from the completed conversation turn. Call this at the END of every turn, after composing your response. Pass the full user+agent exchange for this turn. Extracted memory entities get :source :source/auto-memory and, when available, :branch, :session and :asserted-by.",
   "parameters": {
     "type": "object",
     "properties": {

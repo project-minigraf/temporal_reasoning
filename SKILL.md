@@ -124,11 +124,37 @@ Underscores are preserved deliberately (#263): folding `_` into `-` made `foo` a
 
 Allowed entity types: `:decision/`, `:preference/`, `:constraint/`, `:dependency/`, `:module/`, `:function/`, `:class/`, `:variable/`, `:field/` (code structure — auto-ingested); `:commit/`, `:tag/`, `:ingestion/` are system-only (written by `minigraf_ingest_git`), do not write to them directly
 Required attribute on all types: `:description`
-Optional attributes: `:rationale`, `:date`, `:alias`
+Memory entities may also have `:rationale` and `:alias`. Decisions may have `:date`.
 String-valued attributes are capped at 4096 characters (override via `MINIGRAF_MAX_FACT_VALUE_LENGTH`); a longer value is a schema violation and the whole `minigraf_transact` call is rejected — summarize before storing, don't paste large blocks of raw text.
 
 After heavy writes, check for schema violations with `minigraf_audit(dry_run=True)`.
 Show the violations before asking for confirmation to retract affected entities.
+
+### Memory provenance
+
+The server adds provenance in the same transaction as a decision, preference,
+constraint or dependency. Leave these attributes out of your facts.
+
+| Attribute | Value |
+|---|---|
+| `:source` | The keyword `:source/explicit` for `minigraf_transact` or `:source/auto-memory` for turn extraction |
+| `:branch` | Git branch in the session's working directory, omitted outside Git or on a detached HEAD |
+| `:session` | Opaque session ID from the tool call, hook or host, when available |
+| `:asserted-by` | Configured Git `user.name`, when available |
+
+Missing provenance is unknown. Existing graphs receive no backfill. Each entity
+keeps distinct values across writes. An entity with two branches and two sessions
+doesn't say which session used which branch. Use `memory_trace` for the facts
+written in a specific turn. Retraction of a description leaves shared provenance
+on the entity.
+
+Provenance stays in the fact index for audits and is excluded from lexical
+matching. Use Datalog to find entities touched on a branch or by extraction.
+
+```python
+minigraf_query(datalog='[:find ?id :where [?e :branch "experiment"] [?e :ident ?id]]')
+minigraf_query(datalog='[:find ?id :where [?e :source :source/auto-memory] [?e :ident ?id]]')
+```
 
 ## Entity Types and Graph Relationships
 
@@ -902,13 +928,15 @@ fact descriptions and `:alias` values that name both the concept and the specifi
 technology/term someone might search for later (e.g. a decision described only as "use
 Redis" won't be found by a query for "caching layer" unless an alias bridges them).
 
-Tuning env vars: `MINIGRAF_PREPARE_SCAN_LIMIT` (default 50, max index rows scanned),
-`MINIGRAF_PREPARE_MAX_ENTITIES` (default 8, max entities injected, one line each),
-`MINIGRAF_MEMORY_BOOST` (default 2.0, ranking boost for decision/preference/constraint/
-dependency facts over git-ingested code structure; moot for `memory_prepare_turn`, which
-returns memory facts only), `MINIGRAF_HISTORICAL_DISCOUNT`
-(default 0.5, ranking discount for historical facts relative to current ones — values
-below 1.0 demote history, 1.0 is neutral).
+Use these environment variables to tune retrieval.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `MINIGRAF_PREPARE_SCAN_LIMIT` | 50 | Maximum ranked rows before grouping |
+| `MINIGRAF_PREPARE_MAX_ENTITIES` | 8 | Maximum injected entities, one per line |
+| `MINIGRAF_MEMORY_BOOST` | 2.0 | Boosts memory over code in mixed searches. Prepare searches only memory |
+| `MINIGRAF_AUTO_MEMORY_DISCOUNT` | 1.0 | Set to 0.9 to reduce the score by 10% for entities whose only recorded source is auto-memory. Explicit, mixed and unknown sources keep their score |
+| `MINIGRAF_HISTORICAL_DISCOUNT` | 0.5 | Reduces historical scores relative to current ones. Set to 1.0 for equal weighting |
 
 ## Dependencies
 
