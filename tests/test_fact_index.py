@@ -1423,3 +1423,87 @@ def test_has_commit_entities_range_excludes_neighbouring_prefixes(tmp_path):
         (":decision/x", ":entity-type", ":type/commit", "2026-01-01T00:00:00Z", None),
     ])
     assert fact_index.has_commit_entities(path) is False
+
+
+def _ranking_index(tmp_path, name, sources):
+    """The #406 review reproduction: three ordinary rows at one valid time,
+    plus one :source row per entity from `sources` (None = no provenance)."""
+    path = str(tmp_path / f"{name}.fts.sqlite3")
+    rows = [
+        (":decision/cobalt", ":description", "cobalt", "2024-01-01", None),
+        (":decision/two", ":description", "amber", "2024-01-01", None),
+        (":constraint/other", ":description", "unrelated", "2024-01-01", None),
+    ]
+    rows += [
+        (entity, ":source", f":source/{sources[entity]}", "2024-01-01", None)
+        for entity, *_ in list(rows) if sources and entity in sources
+    ]
+    con = fact_index.open_writer(path)
+    fact_index.insert_facts(con, rows)
+    fact_index.close_writer(con)
+    return path
+
+
+def _ranked(path, discount=1.0):
+    return [
+        (row[0], row[5], row[6]) for row in fact_index.ranked_facts(
+            path, "cobalt amber", top_n=10, boost=2.0, historical_discount=0.5,
+            memory_only=True, auto_memory_discount=discount,
+        )
+    ]
+
+
+def test_provenance_rows_leave_neutral_lexical_ranking_unchanged(tmp_path):
+    """#406 review: filtering provenance rows out of the WHERE clause still let
+    them into bm25()'s corpus statistics, which swapped these two results at a
+    neutral discount. Scores and order must equal the no-provenance index."""
+    before = _ranked(_ranking_index(tmp_path, "before", None))
+    assert [entity for entity, *_ in before] == [":decision/cobalt", ":decision/two"]
+    every = {e: "explicit" for e in (":decision/cobalt", ":decision/two", ":constraint/other")}
+    assert _ranked(_ranking_index(tmp_path, "after", every)) == before
+
+
+def test_memory_provenance_stays_in_the_dedup_witness_only(tmp_path):
+    every = {e: "explicit" for e in (":decision/cobalt", ":decision/two", ":constraint/other")}
+    path = _ranking_index(tmp_path, "witness", every)
+    con = sqlite3.connect(path)
+    try:
+        witnessed = con.execute(
+            "SELECT entity FROM facts_dedup WHERE attribute = ':source' ORDER BY entity"
+        ).fetchall()
+        searchable = con.execute(
+            "SELECT count(*) FROM facts_fts WHERE attribute = ':source'"
+        ).fetchone()
+        shared = con.execute(
+            "SELECT count(*) FROM facts_fts f JOIN facts_dedup d ON d.rowid = f.rowid "
+            "AND d.entity = f.entity AND d.attribute = f.attribute AND d.value = f.value"
+        ).fetchone()
+        fts_total = con.execute("SELECT count(*) FROM facts_fts").fetchone()
+    finally:
+        con.close()
+    assert witnessed == [(":constraint/other",), (":decision/cobalt",), (":decision/two",)]
+    assert searchable == (0,)
+    assert shared == fts_total == (3,)
+
+
+def test_ingestion_branch_rows_stay_searchable(tmp_path):
+    path = str(tmp_path / "branch.fts.sqlite3")
+    con = fact_index.open_writer(path)
+    row = (":ingestion/watermark", ":branch", "nectarine", "2024-01-01", None)
+    fact_index.insert_facts(con, [row])
+    fact_index.close_writer(con)
+    rows = fact_index.query_facts(path, "nectarine", 10, 2.0, 0.5)
+    assert rows == [list(row)]
+
+
+def test_intentional_auto_memory_discount_still_reorders(tmp_path):
+    """Control for the test above: the opt-in discount is the only provenance
+    effect on ranking, and it still reads :source from the dedup table."""
+    sources = {":decision/cobalt": "auto-memory", ":decision/two": "explicit"}
+    neutral = _ranked(_ranking_index(tmp_path, "neutral", None))
+    path = _ranking_index(tmp_path, "discounted", sources)
+    assert _ranked(path) == neutral
+    discounted = {entity: (score, bm25) for entity, score, bm25 in _ranked(path, 0.5)}
+    assert discounted[":decision/cobalt"][0] == discounted[":decision/cobalt"][1] * 2.0 * 0.5
+    assert discounted[":decision/two"][0] == discounted[":decision/two"][1] * 2.0
+    assert [e for e, *_ in _ranked(path, 0.5)] == [":decision/two", ":decision/cobalt"]

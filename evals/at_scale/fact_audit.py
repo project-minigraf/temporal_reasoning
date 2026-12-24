@@ -216,9 +216,10 @@ def audit_graph_against_index(
         con = sqlite3.connect(f"file:{index_path}?mode=ro", uri=True)
         try:
             index_total = con.execute("SELECT count(*) FROM facts_dedup").fetchone()[0]
-            # facts_dedup, not facts_fts: the two hold the same rows by
-            # construction (shared rowids -- fact_index.insert_facts) and this
-            # one is an ordinary B-tree table rather than an FTS5 virtual one.
+            # facts_dedup, not facts_fts: it holds every indexed row, while
+            # facts_fts leaves out memory provenance (#406) and shares the
+            # remaining rowids (fact_index.insert_facts). It is also an
+            # ordinary B-tree table rather than an FTS5 virtual one.
             # valid_to is stored as '' for a current fact, never NULL.
             for entity, attribute, value in con.execute(
                 "SELECT entity, attribute, value FROM facts_dedup WHERE valid_to = ''"

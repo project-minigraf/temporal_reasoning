@@ -250,3 +250,32 @@ def test_legacy_queue_preserves_known_session_without_guessing_git(repo):
     attrs = attributes(":decision/redis")
     assert (":session", "previous") in attrs
     assert not any(a in (":branch", ":asserted-by") for a, _ in attrs)
+
+
+def test_provenance_does_not_shift_neutral_lexical_scores(repo, tmp_path):
+    """#406 review: search must rank against the ordinary-fact corpus alone."""
+    facts = (
+        '[[:decision/cobalt :description "cobalt"] [:decision/two :description "amber"]'
+        ' [:constraint/other :description "unrelated"]]'
+    )
+    assert server.handle_minigraf_transact(facts, "test", session_id="papaya")["ok"]
+    path = fact_index.index_path_for(server._graph_path_current())
+    con = fact_index.open_reader(path)
+    try:
+        rows = con.execute(
+            "SELECT entity, attribute, value, nullif(valid_from, ''), nullif(valid_to, '') "
+            "FROM facts_dedup"
+        ).fetchall()
+    finally:
+        con.close()
+    ordinary = [r for r in rows if r[1] not in fact_index.PROVENANCE_ATTRIBUTES]
+    assert len(ordinary) < len(rows)
+    baseline = str(tmp_path / "ordinary.fts.sqlite3")
+    fact_index.rebuild_index(baseline, ordinary)
+
+    def ranked(index):
+        return fact_index.ranked_facts(index, "cobalt amber", 10, 2.0, 0.5, memory_only=True)
+
+    assert [r[0] for r in ranked(path)][:2] == [":decision/cobalt", ":decision/two"]
+    assert ranked(path) == ranked(baseline)
+    check_index()

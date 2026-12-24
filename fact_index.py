@@ -40,6 +40,19 @@ _MEMORY_ENTITY_SQL = "(" + " OR ".join(
 ) + ")"
 _PROVENANCE_SQL = "attribute IN (" + ", ".join(f"'{a}'" for a in PROVENANCE_ATTRIBUTES) + ")"
 
+
+def _is_memory_provenance(entity: str, attribute: str) -> bool:
+    """True for a provenance row on a memory entity (#406).
+
+    These rows go into facts_dedup, the audit witness (#302), but never into
+    facts_fts. A WHERE filter is not enough: bm25() takes its corpus
+    statistics from every row in the FTS5 table, so an indexed provenance row
+    changes the scores of ordinary matches even when it is never returned.
+    Mirrors _MEMORY_ENTITY_SQL AND _PROVENANCE_SQL (LIKE is ASCII
+    case-insensitive). Ingestion entities also use :branch and stay searchable.
+    """
+    return attribute in PROVENANCE_ATTRIBUTES and entity.lower().startswith(_MEMORY_PREFIXES)
+
 # A pair of indexed lookups on the dedup key, only when discounting is enabled.
 # Unknown and mixed-source entities keep their ordinary lexical score.
 _AUTO_ONLY_SQL = """
@@ -354,6 +367,11 @@ def insert_facts(
     fact. The reverse, an fts row with no dedup row, would be far worse (its
     rowid could later be recycled by a new dedup row into a collision) and
     is unreachable from here.
+
+    Provenance rows on memory entities get a dedup row only, with no facts_fts
+    row (see _is_memory_provenance). facts_dedup is therefore a superset of
+    facts_fts; every facts_fts rowid still names its own dedup row, and
+    delete_facts' rowid DELETE simply matches nothing for these rows.
     """
     if not triples:
         return
@@ -367,7 +385,7 @@ def insert_facts(
                 valid_to if valid_to is not None else "",
             ),
         )
-        if cur.rowcount == 0:
+        if cur.rowcount == 0 or _is_memory_provenance(entity, attribute):
             continue
         con.execute(
             "INSERT INTO facts_fts (rowid, entity, attribute, value, valid_from, valid_to) "
@@ -575,10 +593,8 @@ def ranked_facts(
     match_expr = _fts5_match_query(text)
     if match_expr is None:
         return []
-    # Keep all provenance rows as witnesses (#302), but never let them
-    # match a term or consume the scan limit. :ingestion/ also uses :branch.
-    visible = (f"{_MEMORY_ENTITY_SQL} AND NOT {_PROVENANCE_SQL}" if memory_only
-               else f"NOT ({_MEMORY_ENTITY_SQL} AND {_PROVENANCE_SQL})")
+    # Memory provenance never reaches facts_fts (insert_facts), so it can't
+    # match a term, take a scan slot or shift bm25()'s corpus statistics.
     discount = ""
     params = [boost, historical_discount]
     if auto_memory_discount != 1.0:
@@ -594,7 +610,8 @@ def ranked_facts(
             f"    {discount}"
             "  ) AS score, bm25(facts_fts) "
             "FROM facts_fts WHERE facts_fts MATCH ? "
-            f"AND {visible} ORDER BY score ASC LIMIT ?",
+            + (f"AND {_MEMORY_ENTITY_SQL} " if memory_only else "")
+            + "ORDER BY score ASC LIMIT ?",
             (*params, match_expr, top_n),
         ).fetchall()
     finally:

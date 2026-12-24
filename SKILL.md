@@ -144,12 +144,18 @@ constraint or dependency. Leave these attributes out of your facts.
 
 Missing provenance is unknown. Existing graphs receive no backfill. Each entity
 keeps distinct values across writes. An entity with two branches and two sessions
-doesn't say which session used which branch. Use `memory_trace` for the facts
-written in a specific turn. Retraction of a description leaves shared provenance
-on the entity.
+doesn't say which session used which branch.
 
-Provenance stays in the fact index for audits and is excluded from lexical
-matching. Use Datalog to find entities touched on a branch or by extraction.
+Provenance is recorded per entity, not per fact. It tells you which entities a
+branch, session or extraction touched. It can't tell you which fact a branch
+wrote, so don't use it alone to undo a branch's or a turn's writes. `memory_trace`
+lists the facts written in a turn, with session and source but no branch. It's
+written on a best-effort basis after the graph commit, so it may miss a write.
+Retraction of a description leaves shared provenance on the entity.
+
+Provenance stays in the fact index for audits. It's excluded from lexical
+matching and from the statistics that rank matches, so it never changes a
+score. Use Datalog to find entities touched on a branch or by extraction.
 
 ```python
 minigraf_query(datalog='[:find ?id :where [?e :branch "experiment"] [?e :ident ?id]]')
