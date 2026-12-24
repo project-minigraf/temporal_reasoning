@@ -17,13 +17,13 @@ from collections import Counter
 _PROCESS_SESSION = uuid.uuid4().hex
 
 
+def host_session(explicit=None):
+    """Only a supplied or host-provided ID belongs in the durable graph."""
+    return explicit or os.getenv("CLAUDE_CODE_SESSION_ID") or os.getenv("CODEX_THREAD_ID")
+
+
 def session_id(explicit=None):
-    return (
-        explicit
-        or os.getenv("CLAUDE_CODE_SESSION_ID")
-        or os.getenv("CODEX_THREAD_ID")
-        or _PROCESS_SESSION
-    )
+    return host_session(explicit) or _PROCESS_SESSION
 
 
 @contextlib.contextmanager

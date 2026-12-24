@@ -109,7 +109,8 @@ def main() -> None:
             result = asyncio.run(
                 mcp_server.handle_memory_finalize_turn(
                     conversation_delta,
-                    session,
+                    data.get("session_id"),
+                    trace_session_id=session,
                     assistant_response=reply,
                     tool_calls=calls,
                     started=started,

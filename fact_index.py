@@ -17,6 +17,7 @@ from typing import List, Optional, Sequence, Tuple
 # get the memory-fact boost at query time. Kept here (not imported from
 # mcp_server) to avoid a circular import -- mcp_server.py imports this module.
 _MEMORY_PREFIXES = (":decision/", ":preference/", ":constraint/", ":dependency/")
+PROVENANCE_ATTRIBUTES = (":source", ":branch", ":session", ":asserted-by")
 
 # Words that carry no retrieval signal. Lives here rather than in mcp_server
 # (which imports it back for heuristic extraction) so the match expression can
@@ -37,6 +38,29 @@ _STOP_WORDS = frozenset(
 _MEMORY_ENTITY_SQL = "(" + " OR ".join(
     f"entity LIKE '{prefix}%'" for prefix in _MEMORY_PREFIXES
 ) + ")"
+_PROVENANCE_SQL = "attribute IN (" + ", ".join(f"'{a}'" for a in PROVENANCE_ATTRIBUTES) + ")"
+
+
+def _is_memory_provenance(entity: str, attribute: str) -> bool:
+    """True for a provenance row on a memory entity (#406).
+
+    These rows go into facts_dedup, the audit witness (#302), but never into
+    facts_fts. A WHERE filter is not enough: bm25() takes its corpus
+    statistics from every row in the FTS5 table, so an indexed provenance row
+    changes the scores of ordinary matches even when it is never returned.
+    Mirrors _MEMORY_ENTITY_SQL AND _PROVENANCE_SQL (LIKE is ASCII
+    case-insensitive). Ingestion entities also use :branch and stay searchable.
+    """
+    return attribute in PROVENANCE_ATTRIBUTES and entity.lower().startswith(_MEMORY_PREFIXES)
+
+# A pair of indexed lookups on the dedup key, only when discounting is enabled.
+# Unknown and mixed-source entities keep their ordinary lexical score.
+_AUTO_ONLY_SQL = """
+    EXISTS (SELECT 1 FROM facts_dedup d WHERE d.entity = facts_fts.entity
+            AND d.attribute = ':source' AND d.value = ':source/auto-memory' AND d.valid_to = '')
+    AND NOT EXISTS (SELECT 1 FROM facts_dedup d WHERE d.entity = facts_fts.entity
+            AND d.attribute = ':source' AND d.value = ':source/explicit' AND d.valid_to = '')
+"""
 
 _MMAP_SIZE = 1_073_741_824  # 1 GiB
 _BUSY_TIMEOUT_MS = 5000
@@ -343,6 +367,11 @@ def insert_facts(
     fact. The reverse, an fts row with no dedup row, would be far worse (its
     rowid could later be recycled by a new dedup row into a collision) and
     is unreachable from here.
+
+    Provenance rows on memory entities get a dedup row only, with no facts_fts
+    row (see _is_memory_provenance). facts_dedup is therefore a superset of
+    facts_fts; every facts_fts rowid still names its own dedup row, and
+    delete_facts' rowid DELETE simply matches nothing for these rows.
     """
     if not triples:
         return
@@ -356,7 +385,7 @@ def insert_facts(
                 valid_to if valid_to is not None else "",
             ),
         )
-        if cur.rowcount == 0:
+        if cur.rowcount == 0 or _is_memory_provenance(entity, attribute):
             continue
         con.execute(
             "INSERT INTO facts_fts (rowid, entity, attribute, value, valid_from, valid_to) "
@@ -528,7 +557,7 @@ def query_facts(
 
 def ranked_facts(
     path: str, text: str, top_n: int, boost: float, historical_discount: float,
-    memory_only: bool = False,
+    memory_only: bool = False, auto_memory_discount: float = 1.0,
 ) -> list:
     """Ranked, read-only query against the index.
 
@@ -564,6 +593,13 @@ def ranked_facts(
     match_expr = _fts5_match_query(text)
     if match_expr is None:
         return []
+    # Memory provenance never reaches facts_fts (insert_facts), so it can't
+    # match a term, take a scan slot or shift bm25()'s corpus statistics.
+    discount = ""
+    params = [boost, historical_discount]
+    if auto_memory_discount != 1.0:
+        discount = f"* (CASE WHEN {_AUTO_ONLY_SQL} THEN ? ELSE 1.0 END) "
+        params.append(auto_memory_discount)
     con = open_reader(path)
     try:
         rows = con.execute(
@@ -571,11 +607,12 @@ def ranked_facts(
             "  (bm25(facts_fts) "
             f"    * (CASE WHEN {_MEMORY_ENTITY_SQL} THEN ? ELSE 1.0 END) "
             "    * (CASE WHEN valid_to IS NULL THEN 1.0 ELSE ? END) "
+            f"    {discount}"
             "  ) AS score, bm25(facts_fts) "
             "FROM facts_fts WHERE facts_fts MATCH ? "
             + (f"AND {_MEMORY_ENTITY_SQL} " if memory_only else "")
             + "ORDER BY score ASC LIMIT ?",
-            (boost, historical_discount, match_expr, top_n),
+            (*params, match_expr, top_n),
         ).fetchall()
     finally:
         con.close()
@@ -620,6 +657,7 @@ def current_snapshot(path: str, now: str, *, topic: str = "", limit: int = 0) ->
             f"""SELECT entity, attribute, value, max(valid_from) FROM facts_dedup
                 WHERE {live} AND {_MEMORY_ENTITY_SQL}
                   AND attribute NOT IN (':ident', ':entity-type')
+                  AND NOT {_PROVENANCE_SQL}
                   AND (instr(lower(entity),lower(?)) OR instr(lower(value),lower(?)))
                 GROUP BY entity, attribute, value ORDER BY max(valid_from) DESC LIMIT ?""",
             (now, now, topic, topic, limit),

@@ -5145,6 +5145,55 @@ def _record_agent_write(action, facts, session_id, valid_from=None):
     })
 
 
+def _git_value(*args: str) -> Optional[str]:
+    """Best-effort metadata from the session cwd, independent of graph location."""
+    try:
+        result = _subprocess.run(
+            ["git", *args], capture_output=True, encoding="utf-8", timeout=1,
+        )
+    except (OSError, _subprocess.TimeoutExpired, UnicodeError):
+        return None
+    return result.stdout.rstrip("\r\n") if result.returncode == 0 else None
+
+
+def _memory_context(session: Optional[str]) -> dict:
+    # symbolic-ref also works on an unborn branch. Detached HEAD yields no ref.
+    ref = _git_value("symbolic-ref", "--quiet", "HEAD")
+    return {
+        ":branch": ref.removeprefix("refs/heads/") if ref else None,
+        ":asserted-by": _git_value("config", "--get", "user.name"),
+        ":session": session,
+    }
+
+
+def _provenance_triples(
+    db: Any, entity: str, valid_from: str, source: str, context: dict,
+) -> List[str]:
+    """Add only new values to the entity's provenance set (#406).
+
+    Reasserting an identical triple at a later time moves its valid-from.
+    Check at the write's own valid time so a backdated write can still
+    extend provenance earlier. The caller includes these in the same tx.
+    """
+    raw = _db_execute(
+        db, f'(query [:find ?a ?v :valid-at "{valid_from}" :where [{entity} ?a ?v]])'
+    )
+    existing = {
+        (a, v) for a, v in json.loads(raw)["results"] if a in fact_index.PROVENANCE_ATTRIBUTES
+    }
+    triples = []
+    if (":source", source) not in existing:
+        triples.append(f"[{entity} :source {source}]")
+    for attr in (":branch", ":asserted-by", ":session"):
+        value = context.get(attr)
+        if (
+            isinstance(value, str) and 0 < len(value) <= _MAX_FACT_VALUE_LENGTH
+            and (attr, value) not in existing
+        ):
+            triples.append(f'[{entity} {attr} "{_edn_escape(value)}"]')
+    return triples
+
+
 def handle_minigraf_transact(
     facts: str, reason: str, valid_at: Optional[str] = None, *, session_id: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -5187,7 +5236,24 @@ def handle_minigraf_transact(
     with db_lease() as db:
         valid_from = requested_valid_from or _now_utc_ms()
         try:
-            raw = _transact(db, facts, valid_from)
+            entities = set()
+            for entity, attribute, _ in _resolved_facts_triples(facts, db):
+                if entity.startswith(fact_index._MEMORY_PREFIXES):
+                    if attribute in fact_index.PROVENANCE_ATTRIBUTES:
+                        return {"ok": False, "error": f"{attribute} is server-managed provenance"}
+                    entities.add(entity)
+            block = facts
+            if entities:
+                context = _memory_context(memory_trace.host_session(session_id))
+                extra = []
+                for entity in sorted(entities):
+                    extra.extend(_provenance_triples(
+                        db, entity, valid_from, ":source/explicit", context,
+                    ))
+                if extra:
+                    head, end, tail = facts.rpartition("]")
+                    block = head + " " + " ".join(extra) + end + tail
+            raw = _transact(db, block, valid_from)
         except MiniGrafError as e:
             return {"ok": False, "error": str(e)}
         result = _parse_tx_result(raw)
@@ -5475,9 +5541,13 @@ def handle_minigraf_audit(
                             ]
                             for a, v in attr_rows:
                                 if isinstance(v, str):
-                                    escaped = v.replace('"', '\\"')
+                                    # :source is a keyword, returned as text by
+                                    # the binding. Quoting it leaves an orphan.
+                                    literal = f'"{_edn_escape(v)}"'
+                                    if a == ":source" and v in (":source/explicit", ":source/auto-memory"):
+                                        literal = v
                                     retract_triples.append(
-                                        f'[#uuid "{entity_uuid}" {a} "{escaped}"]'
+                                        f'[#uuid "{entity_uuid}" {a} {literal}]'
                                     )
                             retract_facts = "[" + " ".join(retract_triples) + "]"
                             index_triples = [
@@ -9350,22 +9420,25 @@ _SYSTEM_ATTRS: frozenset = frozenset({":entity-type", ":ident"})
 # graph and the FTS5 fact index in a single fact.
 _MAX_FACT_VALUE_LENGTH = int(os.environ.get("MINIGRAF_MAX_FACT_VALUE_LENGTH", "4096"))
 
+_MEMORY_OPTIONAL = {
+    ":rationale": str, ":alias": str, **dict.fromkeys(fact_index.PROVENANCE_ATTRIBUTES, str),
+}
 MINIGRAF_SCHEMA: Dict[str, Dict[str, Dict[str, type]]] = {
     "decision": {
         "required": {":description": str},
-        "optional": {":rationale": str, ":date": str, ":alias": str},
+        "optional": {**_MEMORY_OPTIONAL, ":date": str},
     },
     "preference": {
         "required": {":description": str},
-        "optional": {":rationale": str, ":alias": str},
+        "optional": _MEMORY_OPTIONAL.copy(),
     },
     "constraint": {
         "required": {":description": str},
-        "optional": {":rationale": str, ":alias": str},
+        "optional": _MEMORY_OPTIONAL.copy(),
     },
     "dependency": {
         "required": {":description": str},
-        "optional": {":rationale": str, ":alias": str},
+        "optional": _MEMORY_OPTIONAL.copy(),
     },
     "module": {
         "required": {":description": str},
@@ -9797,6 +9870,15 @@ def _looks_like_navigation_task(user_message: str) -> bool:
     return bool(_NAV_TASK_NOUNS.search(user_message))
 
 
+def _auto_memory_discount() -> float:
+    """An invalid opt-in discount must not disable retrieval."""
+    try:
+        factor = float(os.getenv("MINIGRAF_AUTO_MEMORY_DISCOUNT", "1.0"))
+    except ValueError:
+        return 1.0
+    return factor if 0 < factor <= 1 else 1.0
+
+
 def handle_memory_prepare_turn(
     user_message: str, session_id: Optional[str] = None, *,
     details: Optional[dict] = None, started: Optional[float] = None,
@@ -9842,6 +9924,7 @@ def handle_memory_prepare_turn(
         rows = fact_index.ranked_facts(
             path, user_message, top_n=scan_limit, boost=boost,
             historical_discount=historical_discount, memory_only=True,
+            auto_memory_discount=_auto_memory_discount(),
         )
         keys = ("entity", "attribute", "value", "valid_from", "valid_to", "score", "bm25")
         details["retrieved"] = [dict(zip(keys, row)) for row in rows]
@@ -9951,17 +10034,20 @@ def _transact_extracted_facts(
     -- :alias, :rationale, :date -- whenever it arrived as its own triple
     rather than bundled into the same dict as :description.)
     """
+    if not facts:
+        return 0
     if origin:
-        # Carry provenance through a deferred drain without changing graph schema.
         facts = [dict(f, origin=origin, event_id=uuid.uuid4().hex) for f in facts]
     if _spool_target is not None:
         # #379: ingestion owns the graph. Spool the batch, unvalidated -- the
         # drain applies it through _apply_extracted_facts, which validates it
         # exactly as below -- and stamp the valid time NOW, so a fact drained
         # minutes later still carries the time it was learned.
-        if not facts:
-            return 0
-        hook_spool.write_record(_spool_target, facts, valid_from or _now_utc_ms())
+        # The draining process may be on a different branch.
+        context = _extraction_context(facts)
+        hook_spool.write_record(
+            _spool_target, [dict(f, context=context) for f in facts], valid_from or _now_utc_ms()
+        )
         return len(facts)
     with db_lease() as db:
         stored = _apply_extracted_facts(db, facts, valid_from)
@@ -9970,11 +10056,24 @@ def _transact_extracted_facts(
     return stored
 
 
+def _extraction_context(facts, *, spooled=False):
+    first = facts[0] if facts else {}
+    origin = first.get("origin") or {}
+    session = origin.get("graph_session", origin.get("session_id"))
+    if spooled:
+        # Old records can carry a session but have no Git snapshot.
+        # Never substitute the drainer's branch, name or session.
+        context = first.get("context")
+        return context if isinstance(context, dict) else {":session": session}
+    return _memory_context(memory_trace.host_session(session))
+
+
 def _apply_extracted_facts(
     db: Any,
-    facts: List[Dict[str, str]],
+    facts: List[Dict[str, Any]],
     valid_from: Optional[str],
     index_con: Optional[Any] = None,
+    *, context: Optional[dict] = None,
 ) -> int:
     """_transact_extracted_facts' write, against a db the caller already
     leases, with no checkpoint. Shared with the spool drain (#379), which runs
@@ -9990,43 +10089,34 @@ def _apply_extracted_facts(
     entity_groups: Dict[str, List[Dict[str, Any]]] = {}
     for fact in facts:
         entity_groups.setdefault(fact["entity"], []).append(fact)
-    invalid_entities = {
-        entity for entity, group in entity_groups.items() if _validate_facts(group)
-    }
-
-    for fact in facts:
-        entity = fact["entity"]
-        entity_type = fact.get("entity_type", "")
-        attribute = fact["attribute"]
-        value = fact["value"]
-        # Schema validation — closed-world: skip facts belonging to any entity
-        # whose full fact group (across this batch) has violations.
-        if entity in invalid_entities:
+    for entity, group in entity_groups.items():
+        if _validate_facts(group) or any(
+            f["attribute"] in fact_index.PROVENANCE_ATTRIBUTES for f in group
+        ):
             continue
         now_z = valid_from or _now_utc_ms()
         try:
-            # Combine main fact, :entity-type tag, and :ident into one transact so
-            # all triples are written atomically — a single (transact [...]) is one
-            # transaction. :ident stores the keyword ident as a string value so that
-            # handle_minigraf_audit and _query_canonical_entities can surface it for
-            # display without knowing the UUID (audits retract via #uuid "..." syntax).
-            escaped_value = _edn_escape(value)
+            # Store siblings, identity and provenance in one transaction. Only
+            # the extracted attributes count toward the trace and stored_count.
+            triples = [
+                f'[{entity} {f["attribute"]} "{_edn_escape(f["value"])}"]' for f in group
+            ]
+            entity_type = group[0].get("entity_type")
             if entity_type:
-                triples = (
-                    f'[{entity} {attribute} "{escaped_value}"]'
-                    f' [{entity} :entity-type :type/{entity_type}]'
-                    f' [{entity} :ident "{entity}"]'
-                )
-            else:
-                triples = f'[{entity} {attribute} "{escaped_value}"]'
-            _transact(db, "[" + triples + "]", now_z, index_con=index_con)
-            stored.append(dict(fact, valid_from=now_z))
+                triples.extend([
+                    f'[{entity} :entity-type :type/{entity_type}]',
+                    f'[{entity} :ident "{entity}"]',
+                ])
+            if entity.startswith(fact_index._MEMORY_PREFIXES):
+                if context is None:
+                    context = _extraction_context(facts)
+                triples.extend(_provenance_triples(
+                    db, entity, now_z, ":source/auto-memory", context,
+                ))
+            _transact(db, "[" + " ".join(triples) + "]", now_z, index_con=index_con)
+            stored.extend(dict(f, valid_from=now_z) for f in group)
         except MiniGrafError as e:
-            print(
-                f"[_transact_extracted_facts] dropped fact for {entity} {attribute}: {e}",
-                file=sys.stderr,
-            )
-            continue
+            print(f"[_transact_extracted_facts] dropped fact for {entity}: {e}", file=sys.stderr)
     if stored and stored[0].get("origin"):
         memory_trace.best_effort(memory_trace.record, _graph_path_current(), "stored",
                                  stored, stored[0]["origin"])
@@ -10407,7 +10497,9 @@ def _drain_hook_spool(db: Any, index_con: Optional[Any] = None) -> Dict[str, int
             print(f"[hook_spool] quarantined unreadable record {record_path}", file=sys.stderr)
             continue
         facts, valid_from = parsed
-        facts_stored += _apply_extracted_facts(db, facts, valid_from, index_con)
+        facts_stored += _apply_extracted_facts(
+            db, facts, valid_from, index_con, context=_extraction_context(facts, spooled=True),
+        )
         hook_spool.remove(record_path)
         drained += 1
     return {"records": drained, "facts": facts_stored, "quarantined": quarantined}
@@ -10416,14 +10508,18 @@ def _drain_hook_spool(db: Any, index_con: Optional[Any] = None) -> Dict[str, int
 async def handle_memory_finalize_turn(
     conversation_delta: str, session_id: Optional[str] = None, *,
     assistant_response: Optional[str] = None, tool_calls: str = "",
-    started: Optional[float] = None,
+    started: Optional[float] = None, trace_session_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Attribute writes to the originating turn and match only assistant activity."""
     started = started or time.perf_counter()
     graph = _graph_path_current()
-    session = memory_trace.session_id(session_id)
+    # Hooks may use a parent PID to correlate traces when the payload
+    # lacks a session. Keep that fallback out of durable provenance.
+    session = trace_session_id or memory_trace.session_id(session_id)
     turn = memory_trace.best_effort(memory_trace.begin_finalize, graph, session)
-    origin = {"session_id": session, "turn": turn}
+    origin = {
+        "session_id": session, "turn": turn, "graph_session": memory_trace.host_session(session_id),
+    }
     result = await _extract_turn(conversation_delta, origin)
     if turn is not None:
         if assistant_response is None:
@@ -17189,7 +17285,9 @@ _TOOLS: List[Tool] = [
         description=(
             "Store a durable fact in Minigraf's graph memory. Only call this for decisions, "
             "architecture, dependencies, constraints, or preferences — NOT for transient "
-            "observations or intermediate reasoning."
+            "observations or intermediate reasoning. The server adds :source :source/explicit "
+            "to memory entities and records :branch, :session and :asserted-by when available. "
+            "Leave these attributes out of facts."
         ),
         inputSchema={
             "type": "object",
@@ -17327,6 +17425,7 @@ _TOOLS: List[Tool] = [
             "Retrieve relevant memory context for the current user message. "
             "Call this at the START of every turn, before reading the user's message. "
             "Returns a context block string to prepend to your working context. "
+            "Search excludes provenance attributes. Use minigraf_query to inspect them. "
             "On build/fix/navigate-shaped messages, also appends a one-line nudge "
             "toward minigraf_query-based code-graph navigation when the repo has "
             "an ingested graph."
@@ -17348,7 +17447,8 @@ _TOOLS: List[Tool] = [
         description=(
             "Extract and store memorable facts from the completed conversation turn. "
             "Call this at the END of every turn, after composing your response. "
-            "Pass the full user+agent exchange for this turn."
+            "Pass the full user+agent exchange for this turn. Extracted memory entities get "
+            ":source :source/auto-memory and, when available, :branch, :session and :asserted-by."
         ),
         inputSchema={
             "type": "object",
