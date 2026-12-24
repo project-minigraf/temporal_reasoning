@@ -276,6 +276,10 @@ def test_provenance_does_not_shift_neutral_lexical_scores(repo, tmp_path):
     def ranked(index):
         return fact_index.ranked_facts(index, "cobalt amber", 10, 2.0, 0.5, memory_only=True)
 
-    assert [r[0] for r in ranked(path)][:2] == [":decision/cobalt", ":decision/two"]
-    assert ranked(path) == ranked(baseline)
+    # The live corpus also holds :ident rows, so the order differs from the
+    # three-row index case in test_fact_index. Only equality with the
+    # ordinary-fact corpus is asserted here.
+    live = ranked(path)
+    assert {":decision/cobalt", ":decision/two"} <= {r[0] for r in live}
+    assert live == ranked(baseline)
     check_index()
